@@ -37,7 +37,7 @@ def watch_pipeline_signal():
     if current_sig != last_sig:
         st.session_state.last_signal_mtime = current_sig
         from data import ensure_dashboard_summary_tables
-        ensure_dashboard_summary_tables(run_id=run_id, force=True)
+        ensure_dashboard_summary_tables(run_id=run_id, force=False)
         st.session_state.raw_df = load_aggregated_data(current_sig, run_id=run_id)
         st.session_state.order_df = load_order_shipping_summary(current_sig, run_id=run_id)
         # Expand "All Time" date range automatically so newly arrived incremental dates are immediately visible

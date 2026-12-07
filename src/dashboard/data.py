@@ -176,25 +176,125 @@ def ensure_dashboard_summary_tables(run_id: str = "store_v1", force: bool = Fals
                 CREATE TABLE IF NOT EXISTS warehouse.dashboard_sync_meta (
                     run_id text PRIMARY KEY,
                     fact_count bigint NOT NULL,
+                    last_max_order_id text,
                     synced_at_utc timestamptz NOT NULL DEFAULT now()
                 );
+                ALTER TABLE warehouse.dashboard_sync_meta ADD COLUMN IF NOT EXISTS last_max_order_id text;
             """))
 
             current_fact_count = conn.execute(
                 text("SELECT count(*) FROM warehouse.fact_sales WHERE run_id = :run_id"),
                 {"run_id": run_id},
             ).scalar() or 0
+            current_max_order = conn.execute(
+                text("SELECT max(order_id) FROM warehouse.fact_sales WHERE run_id = :run_id"),
+                {"run_id": run_id},
+            ).scalar()
 
-            if not force:
-                has_cached = conn.execute(
-                    text("SELECT 1 FROM warehouse.dashboard_daily_summary WHERE run_id = :run_id LIMIT 1"),
-                    {"run_id": run_id},
-                ).fetchone()
-                synced_count = conn.execute(
-                    text("SELECT fact_count FROM warehouse.dashboard_sync_meta WHERE run_id = :run_id"),
-                    {"run_id": run_id},
-                ).scalar()
-                if has_cached is not None and synced_count == current_fact_count:
+            has_cached = conn.execute(
+                text("SELECT 1 FROM warehouse.dashboard_daily_summary WHERE run_id = :run_id LIMIT 1"),
+                {"run_id": run_id},
+            ).fetchone()
+            meta_row = conn.execute(
+                text("SELECT fact_count, last_max_order_id FROM warehouse.dashboard_sync_meta WHERE run_id = :run_id"),
+                {"run_id": run_id},
+            ).fetchone()
+            synced_count = meta_row[0] if meta_row else None
+            last_max_order = meta_row[1] if meta_row else None
+
+            if not force and has_cached is not None and synced_count == current_fact_count:
+                return
+
+            # Fast <1s incremental summary update when only new orders arrived
+            if (
+                not force
+                and has_cached is not None
+                and synced_count is not None
+                and current_fact_count > synced_count
+                and last_max_order
+            ):
+                affected_dates = [
+                    r[0]
+                    for r in conn.execute(
+                        text("""
+                            SELECT DISTINCT d.full_date
+                            FROM warehouse.fact_sales f
+                            JOIN warehouse.dim_date d ON d.date_key = f.date_key
+                            WHERE f.run_id = :run_id AND f.order_id > :last_oid
+                        """),
+                        {"run_id": run_id, "last_oid": last_max_order},
+                    ).fetchall()
+                ]
+                if affected_dates:
+                    conn.execute(
+                        text("DELETE FROM warehouse.dashboard_daily_summary WHERE run_id = :run_id AND full_date = ANY(:dates)"),
+                        {"run_id": run_id, "dates": affected_dates},
+                    )
+                    conn.execute(text("""
+                        INSERT INTO warehouse.dashboard_daily_summary
+                        SELECT
+                            f.run_id, f.date_key AS date_id, d.full_date, p.category,
+                            COALESCE(pay.payment_method, 'unknown') AS payment_method, f.order_status,
+                            COUNT(DISTINCT f.order_id)::integer AS orders_count,
+                            SUM(f.quantity)::integer AS items_sold,
+                            SUM(f.realized_quantity)::integer AS realized_items,
+                            SUM(f.realized_net_amount) AS gross_revenue,
+                            SUM(f.net_amount) AS ordered_net_amount,
+                            SUM(f.discount_amount) AS total_discount,
+                            AVG(f.unit_price) AS avg_item_price
+                        FROM warehouse.fact_sales f
+                        JOIN warehouse.dim_date d ON d.date_key = f.date_key
+                        JOIN warehouse.dim_product p ON p.run_id = f.run_id AND p.product_key = f.product_key
+                        LEFT JOIN store.payments pay ON pay.run_id = f.run_id AND pay.order_id = f.order_id
+                        WHERE f.run_id = :run_id AND d.full_date = ANY(:dates)
+                        GROUP BY f.run_id, f.date_key, d.full_date, p.category, COALESCE(pay.payment_method, 'unknown'), f.order_status
+                    """), {"run_id": run_id, "dates": affected_dates})
+
+                    conn.execute(
+                        text("DELETE FROM warehouse.dashboard_order_summary WHERE run_id = :run_id AND full_date = ANY(:dates)"),
+                        {"run_id": run_id, "dates": affected_dates},
+                    )
+                    conn.execute(text("""
+                        INSERT INTO warehouse.dashboard_order_summary
+                        SELECT
+                            o.run_id, (o.ordered_at_utc AT TIME ZONE 'UTC')::date AS full_date, o.order_status,
+                            COALESCE(pay.payment_method, 'unknown') AS payment_method,
+                            COUNT(*)::integer AS orders_count,
+                            SUM(o.shipping_amount) AS total_shipping,
+                            SUM(CASE WHEN o.order_status = 'completed' THEN o.net_items_amount ELSE 0 END) AS realized_item_revenue
+                        FROM store.orders o
+                        LEFT JOIN store.payments pay ON pay.run_id = o.run_id AND pay.order_id = o.order_id
+                        WHERE o.run_id = :run_id AND (o.ordered_at_utc AT TIME ZONE 'UTC')::date = ANY(:dates)
+                        GROUP BY o.run_id, (o.ordered_at_utc AT TIME ZONE 'UTC')::date, o.order_status, COALESCE(pay.payment_method, 'unknown')
+                    """), {"run_id": run_id, "dates": affected_dates})
+
+                    conn.execute(
+                        text("DELETE FROM warehouse.dashboard_city_summary WHERE run_id = :run_id AND full_date = ANY(:dates)"),
+                        {"run_id": run_id, "dates": affected_dates},
+                    )
+                    conn.execute(text("""
+                        INSERT INTO warehouse.dashboard_city_summary
+                        SELECT
+                            f.run_id, d.full_date, p.category, f.order_status,
+                            COALESCE(pay.payment_method, 'unknown') AS payment_method, l.city, l.country,
+                            COUNT(DISTINCT f.order_id)::integer AS orders_count,
+                            SUM(f.realized_quantity)::integer AS realized_units,
+                            SUM(f.realized_net_amount) AS realized_revenue
+                        FROM warehouse.fact_sales f
+                        JOIN warehouse.dim_date d ON d.date_key = f.date_key
+                        JOIN warehouse.dim_product p ON p.run_id = f.run_id AND p.product_key = f.product_key
+                        JOIN warehouse.dim_customer c ON c.run_id = f.run_id AND c.customer_key = f.customer_key
+                        JOIN warehouse.dim_location l ON l.location_key = c.location_key
+                        LEFT JOIN store.payments pay ON pay.run_id = f.run_id AND pay.order_id = f.order_id
+                        WHERE f.run_id = :run_id AND d.full_date = ANY(:dates)
+                        GROUP BY f.run_id, d.full_date, p.category, f.order_status, COALESCE(pay.payment_method, 'unknown'), l.city, l.country
+                    """), {"run_id": run_id, "dates": affected_dates})
+
+                    conn.execute(text("""
+                        INSERT INTO warehouse.dashboard_sync_meta (run_id, fact_count, last_max_order_id, synced_at_utc)
+                        VALUES (:run_id, :fact_count, :last_oid, now())
+                        ON CONFLICT (run_id) DO UPDATE SET fact_count = EXCLUDED.fact_count, last_max_order_id = EXCLUDED.last_max_order_id, synced_at_utc = now()
+                    """), {"run_id": run_id, "fact_count": current_fact_count, "last_oid": current_max_order})
                     return
 
             fact_cnt = 1 if current_fact_count > 0 else None
@@ -266,10 +366,10 @@ def ensure_dashboard_summary_tables(run_id: str = "store_v1", force: bool = Fals
                     GROUP BY f.run_id, d.full_date, p.category, f.order_status, COALESCE(pay.payment_method, 'unknown'), l.city, l.country
                 """), {"run_id": run_id})
                 conn.execute(text("""
-                    INSERT INTO warehouse.dashboard_sync_meta (run_id, fact_count, synced_at_utc)
-                    VALUES (:run_id, :fact_count, now())
-                    ON CONFLICT (run_id) DO UPDATE SET fact_count = EXCLUDED.fact_count, synced_at_utc = now()
-                """), {"run_id": run_id, "fact_count": current_fact_count})
+                    INSERT INTO warehouse.dashboard_sync_meta (run_id, fact_count, last_max_order_id, synced_at_utc)
+                    VALUES (:run_id, :fact_count, :last_oid, now())
+                    ON CONFLICT (run_id) DO UPDATE SET fact_count = EXCLUDED.fact_count, last_max_order_id = EXCLUDED.last_max_order_id, synced_at_utc = now()
+                """), {"run_id": run_id, "fact_count": current_fact_count, "last_oid": current_max_order})
     except Exception:
         pass
 
