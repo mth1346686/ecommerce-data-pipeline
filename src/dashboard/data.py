@@ -40,6 +40,23 @@ def read_pipeline_signal() -> dict:
     return {}
 
 
+def get_live_db_watermark(run_id: str = "store_v1") -> str:
+    """Fast 1-row DB watermark so Streamlit Cloud & local dashboards detect Airflow/Kafka Neon commits."""
+    try:
+        engine = get_db_engine()
+        with engine.connect() as conn:
+            val = conn.execute(
+                text(
+                    "SELECT coalesce((SELECT max(checked_at_utc)::text FROM warehouse.build_runs WHERE run_id = :run_id), '') "
+                    "|| '|' || (SELECT count(*)::text FROM store.incremental_batches WHERE run_id = :run_id)"
+                ),
+                {"run_id": run_id},
+            ).scalar()
+            return val or ""
+    except Exception:
+        return ""
+
+
 # --- Database Connection & Cached Loader ---
 @st.cache_resource
 def get_db_engine():
@@ -155,20 +172,32 @@ def ensure_dashboard_summary_tables(run_id: str = "store_v1", force: bool = Fals
                     realized_revenue numeric(18,2) NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_dash_city_run ON warehouse.dashboard_city_summary (run_id, full_date);
+
+                CREATE TABLE IF NOT EXISTS warehouse.dashboard_sync_meta (
+                    run_id text PRIMARY KEY,
+                    fact_count bigint NOT NULL,
+                    synced_at_utc timestamptz NOT NULL DEFAULT now()
+                );
             """))
+
+            current_fact_count = conn.execute(
+                text("SELECT count(*) FROM warehouse.fact_sales WHERE run_id = :run_id"),
+                {"run_id": run_id},
+            ).scalar() or 0
 
             if not force:
                 has_cached = conn.execute(
                     text("SELECT 1 FROM warehouse.dashboard_daily_summary WHERE run_id = :run_id LIMIT 1"),
                     {"run_id": run_id},
                 ).fetchone()
-                if has_cached is not None:
+                synced_count = conn.execute(
+                    text("SELECT fact_count FROM warehouse.dashboard_sync_meta WHERE run_id = :run_id"),
+                    {"run_id": run_id},
+                ).scalar()
+                if has_cached is not None and synced_count == current_fact_count:
                     return
 
-            fact_cnt = conn.execute(
-                text("SELECT 1 FROM warehouse.fact_sales WHERE run_id = :run_id LIMIT 1"),
-                {"run_id": run_id},
-            ).fetchone()
+            fact_cnt = 1 if current_fact_count > 0 else None
 
             if fact_cnt is not None:
                 conn.execute(text("DELETE FROM warehouse.dashboard_daily_summary WHERE run_id = :run_id"), {"run_id": run_id})
@@ -236,6 +265,11 @@ def ensure_dashboard_summary_tables(run_id: str = "store_v1", force: bool = Fals
                     WHERE f.run_id = :run_id
                     GROUP BY f.run_id, d.full_date, p.category, f.order_status, COALESCE(pay.payment_method, 'unknown'), l.city, l.country
                 """), {"run_id": run_id})
+                conn.execute(text("""
+                    INSERT INTO warehouse.dashboard_sync_meta (run_id, fact_count, synced_at_utc)
+                    VALUES (:run_id, :fact_count, now())
+                    ON CONFLICT (run_id) DO UPDATE SET fact_count = EXCLUDED.fact_count, synced_at_utc = now()
+                """), {"run_id": run_id, "fact_count": current_fact_count})
     except Exception:
         pass
 

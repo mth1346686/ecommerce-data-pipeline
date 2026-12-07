@@ -10,6 +10,7 @@ from styles import apply_custom_styles
 from data import (
     ensure_warehouse_populated,
     get_pipeline_signal_mtime,
+    get_live_db_watermark,
     load_aggregated_data,
     load_order_shipping_summary,
     load_location_summary,
@@ -26,38 +27,19 @@ from modals import export_report_modal, confirm_logout_dialog, chart_deep_dive_m
 @st.fragment(run_every=5)
 def watch_pipeline_signal():
     run_id = st.session_state.get("selected_run_id", "store_v1")
-    current_mtime = get_pipeline_signal_mtime()
-    last_mtime = st.session_state.get("last_signal_mtime")
+    current_sig = f"{get_pipeline_signal_mtime()}|{get_live_db_watermark(run_id)}"
+    last_sig = st.session_state.get("last_signal_mtime")
 
-    db_watermark = ""
-    try:
-        from data import get_db_engine
-        from sqlalchemy import text
-        with get_db_engine().connect() as conn:
-            db_watermark = conn.execute(
-                text(
-                    "SELECT coalesce((SELECT max(checked_at_utc)::text FROM warehouse.build_runs WHERE run_id = :run_id), '') "
-                    "|| '|' || (SELECT count(*)::text FROM store.incremental_batches WHERE run_id = :run_id)"
-                ),
-                {"run_id": run_id},
-            ).scalar() or ""
-    except Exception:
-        pass
-
-    last_watermark = st.session_state.get("last_db_watermark")
-    if last_mtime is None or last_watermark is None:
-        st.session_state.last_signal_mtime = current_mtime
-        st.session_state.last_db_watermark = db_watermark
+    if last_sig is None:
+        st.session_state.last_signal_mtime = current_sig
         return
 
-    if current_mtime > last_mtime or (db_watermark and db_watermark != last_watermark):
-        st.session_state.last_signal_mtime = current_mtime
-        st.session_state.last_db_watermark = db_watermark
+    if current_sig != last_sig:
+        st.session_state.last_signal_mtime = current_sig
         from data import ensure_dashboard_summary_tables
         ensure_dashboard_summary_tables(run_id=run_id, force=True)
-        effective_sig = max(current_mtime, float(hash(db_watermark) & 0x7FFFFFFF))
-        st.session_state.raw_df = load_aggregated_data(effective_sig, run_id=run_id)
-        st.session_state.order_df = load_order_shipping_summary(effective_sig, run_id=run_id)
+        st.session_state.raw_df = load_aggregated_data(current_sig, run_id=run_id)
+        st.session_state.order_df = load_order_shipping_summary(current_sig, run_id=run_id)
         # Expand "All Time" date range automatically so newly arrived incremental dates are immediately visible
         if st.session_state.get("date_preset", "All Time") == "All Time":
             st.session_state.selected_dates = None
@@ -467,18 +449,18 @@ def render_main_dashboard():
     # Zero-waste background signal watcher (checks file mtime only, 0 DB load)
     watch_pipeline_signal()
 
-    signal_mtime = get_pipeline_signal_mtime()
     run_id = st.session_state.get("selected_run_id", "store_v1")
+    signal_mtime = f"{get_pipeline_signal_mtime()}|{get_live_db_watermark(run_id)}"
 
     # 1. In-Memory Session State Storage (st.session_state.raw_df) & Event-Driven Signal Check
     if "raw_df" not in st.session_state or st.session_state.raw_df is None or st.session_state.raw_df.empty:
         ensure_warehouse_populated(run_id=run_id)
-        signal_mtime = get_pipeline_signal_mtime()
+        signal_mtime = f"{get_pipeline_signal_mtime()}|{get_live_db_watermark(run_id)}"
         st.session_state.raw_df = load_aggregated_data(signal_mtime, run_id=run_id)
         st.session_state.order_df = load_order_shipping_summary(signal_mtime, run_id=run_id)
         st.session_state.last_signal_mtime = signal_mtime
     else:
-        if st.session_state.last_signal_mtime is not None and signal_mtime > st.session_state.last_signal_mtime:
+        if st.session_state.last_signal_mtime is not None and signal_mtime != st.session_state.last_signal_mtime:
             st.session_state.last_signal_mtime = signal_mtime
             st.session_state.raw_df = load_aggregated_data(signal_mtime, run_id=run_id)
             st.session_state.order_df = load_order_shipping_summary(signal_mtime, run_id=run_id)
