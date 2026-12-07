@@ -504,21 +504,30 @@
     /* ================= RESPONSIVE (LAPTOP / TABLET / MOBILE) ================= */
     @media (max-width: 1120px) {
       .slide { padding: 16px 18px; border-radius: 16px; }
+      .header { flex-wrap: wrap; gap: 14px; }
+      .depi-brand { border-right: none; padding-right: 0; }
       .roadmap-row { grid-template-columns: 1fr 1fr; gap: 14px; }
-      .roadmap-row > .flow-arrow, .roadmap-row > .arrow-gap { display: none; }
+      .roadmap-row > .connector-col { display: none !important; }
       .arch-canvas { grid-template-columns: 1fr 1fr; gap: 12px; }
-      .arch-canvas > .flow-arrow, .arch-canvas > .pipe-arrow { display: none; }
+      .arch-canvas > .flow-track { display: none !important; }
       .bottom-row { grid-template-columns: 1fr 1fr; }
     }
 
     @media (max-width: 768px) {
-      .slide { padding: 12px; gap: 12px; border-radius: 12px; }
-      .header, .header-top { flex-direction: column; align-items: flex-start !important; gap: 10px; }
+      body { padding: 0; overflow-x: hidden; }
+      .slide { padding: 12px; gap: 14px; border-radius: 12px; }
+      .header { flex-direction: column; align-items: flex-start !important; padding: 14px; gap: 10px; }
+      .depi-brand { width: 100%; border-right: none; padding-right: 0; border-bottom: 1px solid rgba(15,41,74,0.10); padding-bottom: 10px; }
+      .depi-mark { width: 42px; height: 42px; font-size: 14px; border-radius: 10px; }
+      .depi-title { font-size: 16px; }
+      .project-title { font-size: 20px; }
+      .project-summary { font-size: 13px; }
       .roadmap-row { grid-template-columns: 1fr; gap: 12px; }
       .arch-canvas { grid-template-columns: 1fr; gap: 10px; padding: 10px; }
       .bottom-row { grid-template-columns: 1fr; gap: 12px; }
       .kpi-grid { grid-template-columns: 1fr; }
       .section-heading { font-size: 16px; margin-left: 0; }
+      .card { padding: 14px; }
     }
   </style>
 </head>
@@ -888,6 +897,18 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') closeArchModal();
     });
+
+    function syncIframeHeight() {
+      try {
+        if (window.frameElement) {
+          const h = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
+          window.frameElement.style.height = (h + 24) + 'px';
+        }
+      } catch (e) {}
+    }
+    window.addEventListener('load', syncIframeHeight);
+    window.addEventListener('resize', syncIframeHeight);
+    setTimeout(syncIframeHeight, 350);
   </script>
 </body>
 </html>

@@ -736,8 +736,8 @@ def render_main_dashboard():
     _strip_bd = "#BAE6FD" if is_light else "rgba(0, 240, 255, 0.25)"
     _strip_txt = "#0F172A" if is_light else "#E2E8F0"
     st.markdown(f"""
-    <div style="display:flex; align-items:center; justify-content:space-between; padding:8px 16px; margin-bottom:10px;
-         border-radius:12px; background:{_strip_bg}; border:1px solid {_strip_bd}; color:{_strip_txt}; font-size:13px;">
+    <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; padding:8px 14px; margin-bottom:10px;
+         border-radius:12px; background:{_strip_bg}; border:1px solid {_strip_bd}; color:{_strip_txt}; font-size:12.5px;">
       <div style="display:flex; align-items:center; gap:8px;">
         <span style="width:9px; height:9px; border-radius:50%; background:#10B981; box-shadow:0 0 8px #10B981; display:inline-block;"></span>
         <span><b>Live Sync Active</b> · {_sync_text}</span>

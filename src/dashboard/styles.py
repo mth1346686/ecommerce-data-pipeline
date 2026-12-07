@@ -1153,18 +1153,21 @@ def apply_custom_styles(view_mode: str = "dashboard"):
         }}
     }}
     @media (max-width: 640px) {{
+        html, body, [data-testid="stAppViewContainer"] {{
+            overflow-x: hidden !important;
+        }}
         .block-container {{
-            padding: 0.85rem 0.65rem 2rem 0.65rem !important;
+            padding: 0.75rem 0.55rem 2rem 0.55rem !important;
         }}
         [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {{
             min-width: 100% !important;
             flex: 1 1 100% !important;
         }}
         .metric-card-box {{
-            padding: 0.9rem !important;
+            padding: 0.85rem !important;
         }}
         .metric-value {{
-            font-size: 1.55rem !important;
+            font-size: 1.45rem !important;
         }}
     }}
     </style>

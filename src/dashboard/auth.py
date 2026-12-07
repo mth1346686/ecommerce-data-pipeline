@@ -100,14 +100,18 @@ def render_login_screen():
         box-shadow: 0 0 30px rgba(0, 240, 255, 0.50) !important;
       }
       @media (max-width: 768px) {
-        .st-key-login_pres_btn { top: 10px !important; left: 10px !important; }
-        .st-key-login_road_btn { top: 10px !important; right: 10px !important; }
+        .st-key-login_pres_btn { top: 10px !important; left: 8px !important; max-width: calc(50vw - 12px) !important; }
+        .st-key-login_road_btn { top: 10px !important; right: 8px !important; max-width: calc(50vw - 12px) !important; }
         .st-key-login_pres_btn button, .st-key-login_road_btn button {
-          padding: 6px 11px !important;
-          font-size: 11.5px !important;
+          padding: 6px 10px !important;
+          font-size: 11px !important;
+          max-width: 100% !important;
+          white-space: nowrap !important;
+          overflow: hidden !important;
+          text-overflow: ellipsis !important;
         }
         .block-container {
-          padding-top: 3.4rem !important;
+          padding-top: 3.8rem !important;
         }
       }
     </style>
@@ -685,6 +689,23 @@ def render_documentation_portal():
         width: 100% !important;
         border: none !important;
       }
+      @media (max-width: 768px) {
+        .block-container {
+          padding: 8px 8px 18px 8px !important;
+        }
+        [data-testid="stHorizontalBlock"] {
+          flex-wrap: wrap !important;
+          gap: 6px !important;
+        }
+        [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+          min-width: 47% !important;
+          flex: 1 1 47% !important;
+        }
+        [data-testid="stHorizontalBlock"] button {
+          padding: 6px 8px !important;
+          font-size: 12px !important;
+        }
+      }
     </style>
     """, unsafe_allow_html=True)
 
@@ -738,7 +759,7 @@ def render_documentation_portal():
         embed_css = "<style>.star-cta, .nav-btn { display: none !important; }</style></head>"
         html_src = html_src.replace("</head>", embed_css, 1)
         frame_height = 840 if doc_mode in ("star_schema", "presentation") else 1320
-        components.html(html_src, height=frame_height, scrolling=False)
+        components.html(html_src, height=frame_height, scrolling=(doc_mode == "roadmap"))
     else:
         st.error(f"Documentation file not found: {target_file}")
 
