@@ -172,17 +172,9 @@ def render_charts_grid(filtered_df: pd.DataFrame, spark_accent: str, plotly_them
 
     with grid_r1_c1:
         with st.container(border=True):
-            h_col, s_col, b_col = st.columns([5.8, 3.2, 3.0])
+            h_col, b_col = st.columns([7.2, 4.8])
             with h_col:
                 st.markdown("<p class='chart-card-title'>📈 Daily Dual-Axis Sales & Orders Trajectory</p>", unsafe_allow_html=True)
-            with s_col:
-                scale_mode = st.radio(
-                    "Scale",
-                    ["Smart", "Full Peak"],
-                    horizontal=True,
-                    label_visibility="collapsed",
-                    key="dual_axis_scale_mode",
-                )
             with b_col:
                 st.markdown("<div class='chart-deepdive-btn'>", unsafe_allow_html=True)
                 if st.button("🔍 Deep Dive", key="btn_deep_trend", help="Deep Dive Daily Trend", width="stretch"):
@@ -196,10 +188,9 @@ def render_charts_grid(filtered_df: pd.DataFrame, spark_accent: str, plotly_them
             ord_p95 = float(daily_agg['Orders'].quantile(0.95)) if len(daily_agg) >= 10 else ord_max
             has_spike = len(daily_agg) >= 10 and rev_p95 > 0 and rev_max > rev_p95 * 2.5
 
-            if scale_mode == "Smart" and has_spike:
+            if has_spike:
                 y1_top = max(rev_p95 * 1.45, 1.0)
                 y2_top = max(ord_p95 * 1.45, 1.0)
-                st.caption(f"⚡ Smart Y-scale active (95th pct). Batch spike peak: EGP {rev_max:,.0f} ({int(ord_max):,} orders) — switch to Full Peak to view full spike.")
             else:
                 y1_top = rev_max * 1.15
                 y2_top = ord_max * 1.20
