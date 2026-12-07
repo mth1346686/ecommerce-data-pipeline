@@ -1,6 +1,7 @@
 services:
   kafka:
     image: apache/kafka:4.0.0
+    user: "0:0"
 
     networks:
       - default
@@ -37,8 +38,8 @@ services:
         - --bootstrap-server
         - localhost:29092
         - --list
-      interval: 5s
-      timeout: 5s
+      interval: 10s
+      timeout: 20s
       retries: 20
 
 volumes:
