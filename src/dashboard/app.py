@@ -17,7 +17,7 @@ st.set_page_config(
 
 # --- Modular Architecture Component Imports ---
 from config import init_session_state, AUTH_TOKEN
-from auth import render_login_screen, render_warp_transition_screen, render_documentation_portal
+from auth import render_login_screen, render_warp_transition_screen, render_documentation_portal, render_doc_loading_screen
 from views import render_main_dashboard
 
 # --- Initialize Global Session State ---
@@ -26,7 +26,9 @@ init_session_state()
 
 # --- Application Controller Entry Point ---
 def main():
-    if st.session_state.get("doc_view") in ("roadmap", "star_schema", "presentation"):
+    if st.session_state.get("doc_loading") in ("roadmap", "star_schema", "presentation"):
+        render_doc_loading_screen()
+    elif st.session_state.get("doc_view") in ("roadmap", "star_schema", "presentation"):
         render_documentation_portal()
     elif st.session_state.get("logging_in", False):
         render_warp_transition_screen()

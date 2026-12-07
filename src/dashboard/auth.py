@@ -22,6 +22,33 @@ def _load_airflow_credentials() -> dict[str, str]:
         pass
     return {"admin": "admin123"}
 
+def _start_doc_transition(mode: str):
+    st.session_state.doc_loading = mode
+
+
+def render_doc_loading_screen():
+    """Dedicated full-viewport loading screen while preparing Presentation Course / Docs (zero Sign-In flash)."""
+    mode = st.session_state.get("doc_loading", "presentation")
+    label = "Loading Presentation Course..." if mode == "presentation" else "Loading Project Documentation..."
+    st.markdown(f"""
+    <style>
+      header, [data-testid="stToolbar"], [data-testid="stDecoration"], #MainMenu, footer {{ display: none !important; }}
+      .block-container {{ padding: 0 !important; margin: 0 !important; max-width: 100% !important; }}
+    </style>
+    <div style="position:fixed;inset:0;z-index:999999;background:radial-gradient(circle at 50% 45%,rgba(0,168,232,0.18),#020817 72%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;">
+      <div style="width:56px;height:56px;border-radius:50%;border:3.5px solid rgba(56,189,248,0.20);border-top-color:#00E5FF;border-right-color:#A855F7;animation:spinDoc 0.8s linear infinite;box-shadow:0 0 28px rgba(0,229,255,0.35);"></div>
+      <div style="color:#38BDF8;font-family:Inter,sans-serif;font-size:16px;font-weight:800;letter-spacing:0.1em;text-transform:uppercase;">{label}</div>
+      <div style="color:#94A3B8;font-family:Inter,sans-serif;font-size:13px;">Preparing interactive slides &amp; visuals...</div>
+      <style>@keyframes spinDoc{{to{{transform:rotate(360deg);}}}}</style>
+    </div>
+    """, unsafe_allow_html=True)
+    if mode == "presentation":
+        _load_presentation_slide_uris()
+    st.session_state.doc_view = mode
+    st.session_state.doc_loading = None
+    st.rerun()
+
+
 # --- FULL-VIEWPORT ULTRA-FAST LOGIN SCREEN ---
 def render_login_screen():
     apply_custom_styles(view_mode="login")
@@ -86,19 +113,8 @@ def render_login_screen():
     </style>
     """, unsafe_allow_html=True)
 
-    if st.button("🎓 Presentation Course", key="login_pres_btn"):
-        st.markdown("""
-        <div style="position:fixed;inset:0;z-index:999999;background:radial-gradient(circle at 50% 45%,rgba(0,168,232,0.18),#020817 70%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;">
-          <div style="width:48px;height:48px;border-radius:50%;border:3px solid rgba(56,189,248,0.22);border-top-color:#00E5FF;border-right-color:#A855F7;animation:spinP 0.8s linear infinite;"></div>
-          <div style="color:#38BDF8;font-family:Inter,sans-serif;font-size:15px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;">Loading Presentation...</div>
-          <style>@keyframes spinP{to{transform:rotate(360deg);}}</style>
-        </div>
-        """, unsafe_allow_html=True)
-        st.session_state.doc_view = "presentation"
-        st.rerun()
-    if st.button("📖 Project Roadmap & Docs", key="login_road_btn"):
-        st.session_state.doc_view = "roadmap"
-        st.rerun()
+    st.button("🎓 Presentation Course", key="login_pres_btn", on_click=_start_doc_transition, args=("presentation",))
+    st.button("📖 Project Roadmap & Docs", key="login_road_btn", on_click=_start_doc_transition, args=("roadmap",))
 
     # Centered Form Container
     with st.form("login_form", clear_on_submit=False):
@@ -153,6 +169,48 @@ def render_login_screen():
 
     if st.session_state.get("just_logged_out", False):
         st.session_state.just_logged_out = False
+
+    # Client-side 0ms instant hide of Sign-In elements + loading overlay when clicking Presentation/Roadmap
+    components.html("""
+    <script>
+      (function() {
+        try {
+          const pDoc = window.parent.document;
+          const oldOverlay = pDoc.getElementById('instantDocLoader');
+          if (oldOverlay) oldOverlay.remove();
+
+          function showInstantLoader(label) {
+            const form = pDoc.querySelector('[data-testid="stForm"]');
+            if (form) form.style.setProperty('display', 'none', 'important');
+            const pBtn = pDoc.querySelector('.st-key-login_pres_btn');
+            const rBtn = pDoc.querySelector('.st-key-login_road_btn');
+            if (pBtn) pBtn.style.setProperty('display', 'none', 'important');
+            if (rBtn) rBtn.style.setProperty('display', 'none', 'important');
+            if (!pDoc.getElementById('instantDocLoader')) {
+              const div = pDoc.createElement('div');
+              div.id = 'instantDocLoader';
+              div.style.cssText = 'position:fixed;inset:0;z-index:999999;background:radial-gradient(circle at 50% 45%,rgba(0,168,232,0.18),#020817 72%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;font-family:Inter,sans-serif;';
+              div.innerHTML = '<div style="width:56px;height:56px;border-radius:50%;border:3.5px solid rgba(56,189,248,0.22);border-top-color:#00E5FF;border-right-color:#A855F7;animation:spinDocFast 0.8s linear infinite;box-shadow:0 0 28px rgba(0,229,255,0.35);"></div>' +
+                '<div style="color:#38BDF8;font-size:16px;font-weight:800;letter-spacing:0.1em;text-transform:uppercase;">' + label + '</div>' +
+                '<style>@keyframes spinDocFast{to{transform:rotate(360deg);}}</style>';
+              pDoc.body.appendChild(div);
+            }
+          }
+
+          const presBtn = pDoc.querySelector('.st-key-login_pres_btn button');
+          if (presBtn && !presBtn.dataset.loaderBound) {
+            presBtn.dataset.loaderBound = '1';
+            presBtn.addEventListener('click', () => showInstantLoader('Loading Presentation Course...'), true);
+          }
+          const roadBtn = pDoc.querySelector('.st-key-login_road_btn button');
+          if (roadBtn && !roadBtn.dataset.loaderBound) {
+            roadBtn.dataset.loaderBound = '1';
+            roadBtn.addEventListener('click', () => showInstantLoader('Loading Project Documentation...'), true);
+          }
+        } catch (e) {}
+      })();
+    </script>
+    """, height=0)
 
 
 # --- HOLOGRAPHIC SEGMENTED LOADING SCREEN ---
@@ -663,14 +721,19 @@ def render_documentation_portal():
     if target_file.exists():
         html_src = target_file.read_text(encoding="utf-8")
         if doc_mode == "presentation":
-            with st.spinner("Loading Presentation..."):
-                slide_uris = _load_presentation_slide_uris()
-                if slide_uris:
-                    html_src = html_src.replace(
-                        "/* __SLIDES_DATA__ */",
-                        f"window.__INJECTED_SLIDES__ = {json.dumps(slide_uris)};",
-                        1,
-                    )
+            slide_uris = _load_presentation_slide_uris()
+            if slide_uris:
+                html_src = html_src.replace(
+                    "/* __SLIDES_DATA__ */",
+                    f"window.__INJECTED_SLIDES__ = {json.dumps(slide_uris)};",
+                    1,
+                )
+        else:
+            html_src = html_src.replace(
+                "</body>",
+                "<script>try{const e=window.parent.document.getElementById('instantDocLoader');if(e)e.remove();}catch(err){}</script></body>",
+                1,
+            )
         # Hide duplicate standalone header links when embedded under native Streamlit nav bar
         embed_css = "<style>.star-cta, .nav-btn { display: none !important; }</style></head>"
         html_src = html_src.replace("</head>", embed_css, 1)

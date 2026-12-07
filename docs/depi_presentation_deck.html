@@ -566,14 +566,22 @@
       }, true);
     } catch (e) {}
 
+    function removeParentInstantLoader() {
+      try {
+        const el = window.parent.document.getElementById('instantDocLoader');
+        if (el) el.remove();
+      } catch (e) {}
+    }
+
     slideImg.addEventListener('load', () => {
       deckLoader.classList.add('hidden');
+      removeParentInstantLoader();
     });
 
     if (window.innerWidth <= 768) sidebar.classList.remove('expanded');
     setParentIframeFullscreen(false);
     goSlide(0);
-    setTimeout(() => deckLoader.classList.add('hidden'), 1200);
+    setTimeout(() => { deckLoader.classList.add('hidden'); removeParentInstantLoader(); }, 1200);
     focusStage();
   </script>
 </body>
