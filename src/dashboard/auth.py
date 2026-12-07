@@ -23,7 +23,8 @@ def _load_airflow_credentials() -> dict[str, str]:
     return {"admin": "admin123"}
 
 def _start_doc_transition(mode: str):
-    st.session_state.doc_loading = mode
+    st.session_state.doc_view = mode
+    st.session_state.doc_loading = None
 
 
 def render_doc_loading_screen():
@@ -198,7 +199,7 @@ def render_login_screen():
     if st.session_state.get("just_logged_out", False):
         st.session_state.just_logged_out = False
 
-    # Client-side 0ms instant hide of Sign-In elements + loading overlay when clicking Presentation/Roadmap
+    # Client-side 0ms instant hide of Sign-In elements + loading overlay via event delegation (survives React re-renders)
     components.html("""
     <script>
       (function() {
@@ -208,6 +209,8 @@ def render_login_screen():
           if (oldOverlay) oldOverlay.remove();
 
           function showInstantLoader(label) {
+            const mainBox = pDoc.querySelector('[data-testid="stMainBlockContainer"]');
+            if (mainBox) mainBox.style.setProperty('opacity', '0', 'important');
             const form = pDoc.querySelector('[data-testid="stForm"]');
             if (form) form.style.setProperty('display', 'none', 'important');
             const pBtn = pDoc.querySelector('.st-key-login_pres_btn');
@@ -217,23 +220,26 @@ def render_login_screen():
             if (!pDoc.getElementById('instantDocLoader')) {
               const div = pDoc.createElement('div');
               div.id = 'instantDocLoader';
-              div.style.cssText = 'position:fixed;inset:0;z-index:999999;background:radial-gradient(circle at 50% 45%,rgba(0,168,232,0.18),#020817 72%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;font-family:Inter,sans-serif;';
+              div.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:radial-gradient(circle at 50% 45%,rgba(0,168,232,0.18),#020817 72%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;font-family:Inter,sans-serif;';
               div.innerHTML = '<div style="width:56px;height:56px;border-radius:50%;border:3.5px solid rgba(56,189,248,0.22);border-top-color:#00E5FF;border-right-color:#A855F7;animation:spinDocFast 0.8s linear infinite;box-shadow:0 0 28px rgba(0,229,255,0.35);"></div>' +
                 '<div style="color:#38BDF8;font-size:16px;font-weight:800;letter-spacing:0.1em;text-transform:uppercase;">' + label + '</div>' +
+                '<div style="color:#94A3B8;font-size:13px;">Preparing interactive slides &amp; visuals...</div>' +
                 '<style>@keyframes spinDocFast{to{transform:rotate(360deg);}}</style>';
               pDoc.body.appendChild(div);
             }
           }
 
-          const presBtn = pDoc.querySelector('.st-key-login_pres_btn button');
-          if (presBtn && !presBtn.dataset.loaderBound) {
-            presBtn.dataset.loaderBound = '1';
-            presBtn.addEventListener('click', () => showInstantLoader('Loading Presentation Course...'), true);
-          }
-          const roadBtn = pDoc.querySelector('.st-key-login_road_btn button');
-          if (roadBtn && !roadBtn.dataset.loaderBound) {
-            roadBtn.dataset.loaderBound = '1';
-            roadBtn.addEventListener('click', () => showInstantLoader('Loading Project Documentation...'), true);
+          if (!pDoc.__docLoaderDelegated) {
+            pDoc.__docLoaderDelegated = true;
+            pDoc.addEventListener('click', function(e) {
+              const t = e.target;
+              if (!t || !t.closest) return;
+              if (t.closest('.st-key-login_pres_btn button')) {
+                showInstantLoader('Loading Presentation Course...');
+              } else if (t.closest('.st-key-login_road_btn button')) {
+                showInstantLoader('Loading Project Documentation...');
+              }
+            }, true);
           }
         } catch (e) {}
       })();
