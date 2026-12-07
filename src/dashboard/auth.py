@@ -100,25 +100,27 @@ def render_login_screen():
         box-shadow: 0 0 30px rgba(0, 240, 255, 0.50) !important;
       }
       @media (max-width: 768px) {
-        .st-key-login_pres_btn { top: 10px !important; left: 8px !important; max-width: calc(50vw - 12px) !important; }
-        .st-key-login_road_btn { top: 10px !important; right: 8px !important; max-width: calc(50vw - 12px) !important; }
+        .st-key-login_pres_btn, .st-key-login_road_btn {
+          position: static !important;
+          top: auto !important;
+          left: auto !important;
+          right: auto !important;
+          width: 100% !important;
+          max-width: 420px !important;
+          margin: 10px auto 0 auto !important;
+        }
         .st-key-login_pres_btn button, .st-key-login_road_btn button {
-          padding: 6px 10px !important;
-          font-size: 11px !important;
-          max-width: 100% !important;
-          white-space: nowrap !important;
-          overflow: hidden !important;
-          text-overflow: ellipsis !important;
+          width: 100% !important;
+          padding: 10px 16px !important;
+          font-size: 13.5px !important;
+          justify-content: center !important;
         }
         .block-container {
-          padding-top: 3.8rem !important;
+          padding-top: 1.5rem !important;
         }
       }
     </style>
     """, unsafe_allow_html=True)
-
-    st.button("🎓 Presentation Course", key="login_pres_btn", on_click=_start_doc_transition, args=("presentation",))
-    st.button("📖 Project Roadmap & Docs", key="login_road_btn", on_click=_start_doc_transition, args=("roadmap",))
 
     # Centered Form Container
     with st.form("login_form", clear_on_submit=False):
@@ -170,6 +172,9 @@ def render_login_screen():
                 st.rerun()
             else:
                 st.toast("⚠️ Invalid credentials. Use your Airflow UI username & password.", icon="🔒")
+
+    st.button("🎓 Presentation Course", key="login_pres_btn", on_click=_start_doc_transition, args=("presentation",))
+    st.button("📖 Project Roadmap & Docs", key="login_road_btn", on_click=_start_doc_transition, args=("roadmap",))
 
     if st.session_state.get("just_logged_out", False):
         st.session_state.just_logged_out = False
