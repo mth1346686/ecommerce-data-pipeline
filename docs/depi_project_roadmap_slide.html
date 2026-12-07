@@ -900,9 +900,12 @@
 
     function syncIframeHeight() {
       try {
-        if (window.frameElement) {
-          const h = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
-          window.frameElement.style.height = (h + 24) + 'px';
+        const slideEl = document.querySelector('.slide');
+        if (!window.frameElement || !slideEl) return;
+        const targetH = Math.ceil(slideEl.getBoundingClientRect().height) + 20;
+        const curH = window.frameElement.clientHeight || 0;
+        if (Math.abs(targetH - curH) > 4) {
+          window.frameElement.style.height = targetH + 'px';
         }
       } catch (e) {}
     }
