@@ -519,15 +519,19 @@ def load_incremental_batches(signal_timestamp: float, run_id: str = "store_v1") 
     query = """
     SELECT
         batch_id,
+        CASE
+            WHEN lower(batch_id) LIKE '%kafka%' THEN '⚡ Kafka Stream'
+            ELSE '🌀 Airflow Incremental'
+        END AS source_pipeline,
         'committed' AS status,
-        watermark_after,
         counts_after->>'orders' AS total_orders,
         counts_after->>'order_items' AS total_lines,
+        watermark_after,
         loaded_at_utc
     FROM store.incremental_batches
     WHERE run_id = :run_id
     ORDER BY loaded_at_utc DESC
-    LIMIT 10
+    LIMIT 25
     """
     try:
         with engine.connect() as conn:

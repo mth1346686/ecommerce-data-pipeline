@@ -525,4 +525,29 @@ def chart_deep_dive_modal(chart_id: str, df: pd.DataFrame):
             st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 6px; font-weight: 700;'>Active Slice Snapshot:</p>", unsafe_allow_html=True)
             render_slice_table(dow_df, is_light, height=160)
 
+        elif chart_id == "batch_ledger":
+            from data import get_pipeline_signal_mtime, get_live_db_watermark, load_incremental_batches, get_pipeline_metadata
+            run_id = st.session_state.get("selected_run_id", "store_v1")
+            sig = f"{get_pipeline_signal_mtime()}|{get_live_db_watermark(run_id)}"
+            b_df = load_incremental_batches(sig, run_id=run_id)
+            b_meta = get_pipeline_metadata(sig, run_id=run_id)
+            title_col = "#0F172A" if is_light else "#00F0FF"
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {title_col}; font-weight: 800;'>⚡ Airflow & Kafka Incremental Batch Ledger</h3>", unsafe_allow_html=True)
+
+            total_b = len(b_df) if b_df is not None else 0
+            kafka_b = int(b_df['source_pipeline'].str.contains('Kafka', na=False).sum()) if (b_df is not None and not b_df.empty) else 0
+            airflow_b = total_b - kafka_b
+
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Warehouse Status", b_meta.get("status", "ACTIVE"))
+            c2.metric("Total Fact Rows", f"{b_meta.get('records_processed', 0):,}")
+            c3.metric("Airflow Batches", f"{airflow_b:,}")
+            c4.metric("Kafka Stream Batches", f"{kafka_b:,}")
+
+            if b_df is not None and not b_df.empty:
+                st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 8px; font-weight: 700;'>Committed Batches & Pipeline Source:</p>", unsafe_allow_html=True)
+                render_slice_table(b_df, is_light, height=300)
+            else:
+                st.info("No incremental batches committed yet for this run.")
+
 

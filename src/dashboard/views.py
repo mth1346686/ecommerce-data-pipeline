@@ -423,24 +423,31 @@ def render_charts_grid(filtered_df: pd.DataFrame, spark_accent: str, plotly_them
 
     with batch_col:
         with st.container(border=True):
-            st.markdown("<p class='chart-card-title'>⚡ Airflow &amp; Kafka Incremental Batch Ledger</p>", unsafe_allow_html=True)
+            bh_col, bb_col = st.columns([6.8, 5.2])
+            with bh_col:
+                st.markdown("<p class='chart-card-title'>⚡ Airflow &amp; Kafka Incremental Batch Ledger</p>", unsafe_allow_html=True)
+            with bb_col:
+                st.markdown("<div class='chart-deepdive-btn'>", unsafe_allow_html=True)
+                if st.button("🔍 Deep Dive", key="btn_deep_batch_ledger", help="Deep Dive Incremental Batch Ledger", width="stretch"):
+                    chart_deep_dive_modal("batch_ledger", filtered_df)
+                st.markdown("</div>", unsafe_allow_html=True)
             card_bg = "#F8FAFC" if is_light else "rgba(15, 23, 42, 0.72)"
             card_bd = "#CBD5E1" if is_light else "rgba(0, 240, 255, 0.22)"
             lbl_col = "#475569" if is_light else "#94A3B8"
             val_col = "#0F172A" if is_light else "#F8FAFC"
             st.markdown(f"""
-            <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:12px;">
-              <div style="padding:10px 12px; border-radius:10px; background:{card_bg}; border:1px solid {card_bd};">
-                <div style="font-size:11px; font-weight:700; color:{lbl_col}; text-transform:uppercase; white-space:nowrap;">Warehouse Status</div>
-                <div style="font-size:14px; font-weight:800; color:#10B981; margin-top:3px; word-break:break-word;">● {meta.get('status', 'ACTIVE')}</div>
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); gap:8px; margin-bottom:12px; width:100%; box-sizing:border-box;">
+              <div style="padding:10px; border-radius:10px; background:{card_bg}; border:1px solid {card_bd}; min-width:0; overflow:hidden;">
+                <div style="font-size:10.5px; font-weight:700; color:{lbl_col}; text-transform:uppercase; line-height:1.25;">Warehouse Status</div>
+                <div style="font-size:13.5px; font-weight:800; color:#10B981; margin-top:4px; word-break:break-word;">● {meta.get('status', 'ACTIVE')}</div>
               </div>
-              <div style="padding:10px 12px; border-radius:10px; background:{card_bg}; border:1px solid {card_bd};">
-                <div style="font-size:11px; font-weight:700; color:{lbl_col}; text-transform:uppercase; white-space:nowrap;">Fact Rows</div>
-                <div style="font-size:15px; font-weight:800; color:{val_col}; margin-top:3px;">{meta.get('records_processed', 0):,}</div>
+              <div style="padding:10px; border-radius:10px; background:{card_bg}; border:1px solid {card_bd}; min-width:0; overflow:hidden;">
+                <div style="font-size:10.5px; font-weight:700; color:{lbl_col}; text-transform:uppercase; line-height:1.25;">Fact Rows</div>
+                <div style="font-size:14.5px; font-weight:800; color:{val_col}; margin-top:4px;">{meta.get('records_processed', 0):,}</div>
               </div>
-              <div style="padding:10px 12px; border-radius:10px; background:{card_bg}; border:1px solid {card_bd};">
-                <div style="font-size:11px; font-weight:700; color:{lbl_col}; text-transform:uppercase; white-space:nowrap;">Committed Batches</div>
-                <div style="font-size:15px; font-weight:800; color:{val_col}; margin-top:3px;">{meta.get('batch_count', 0):,}</div>
+              <div style="padding:10px; border-radius:10px; background:{card_bg}; border:1px solid {card_bd}; min-width:0; overflow:hidden;">
+                <div style="font-size:10.5px; font-weight:700; color:{lbl_col}; text-transform:uppercase; line-height:1.25;">Committed Batches</div>
+                <div style="font-size:14.5px; font-weight:800; color:{val_col}; margin-top:4px;">{meta.get('batch_count', 0):,}</div>
               </div>
             </div>
             """, unsafe_allow_html=True)
