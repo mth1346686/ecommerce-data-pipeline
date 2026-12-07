@@ -22,21 +22,42 @@ from exports import trigger_background_report_precache
 from components import format_compact_number, get_plotly_theme, generate_fast_svg_sparkline, render_kpi_card_html, render_slice_table
 from modals import export_report_modal, confirm_logout_dialog, chart_deep_dive_modal
 
-# --- ZERO-WASTE SIGNAL WATCHER (Checks ONLY file mtime every 5s; 0 DB queries until Airflow/Kafka updates) ---
+# --- ZERO-WASTE SIGNAL WATCHER (Checks file mtime + 1-row DB watermark every 5s for Local & Streamlit Cloud) ---
 @st.fragment(run_every=5)
 def watch_pipeline_signal():
+    run_id = st.session_state.get("selected_run_id", "store_v1")
     current_mtime = get_pipeline_signal_mtime()
     last_mtime = st.session_state.get("last_signal_mtime")
-    if last_mtime is None:
+
+    db_watermark = ""
+    try:
+        from data import get_db_engine
+        from sqlalchemy import text
+        with get_db_engine().connect() as conn:
+            db_watermark = conn.execute(
+                text(
+                    "SELECT coalesce((SELECT max(checked_at_utc)::text FROM warehouse.build_runs WHERE run_id = :run_id), '') "
+                    "|| '|' || (SELECT count(*)::text FROM store.incremental_batches WHERE run_id = :run_id)"
+                ),
+                {"run_id": run_id},
+            ).scalar() or ""
+    except Exception:
+        pass
+
+    last_watermark = st.session_state.get("last_db_watermark")
+    if last_mtime is None or last_watermark is None:
         st.session_state.last_signal_mtime = current_mtime
+        st.session_state.last_db_watermark = db_watermark
         return
-    if current_mtime > last_mtime:
+
+    if current_mtime > last_mtime or (db_watermark and db_watermark != last_watermark):
         st.session_state.last_signal_mtime = current_mtime
-        run_id = st.session_state.get("selected_run_id", "store_v1")
+        st.session_state.last_db_watermark = db_watermark
         from data import ensure_dashboard_summary_tables
         ensure_dashboard_summary_tables(run_id=run_id, force=True)
-        st.session_state.raw_df = load_aggregated_data(current_mtime, run_id=run_id)
-        st.session_state.order_df = load_order_shipping_summary(current_mtime, run_id=run_id)
+        effective_sig = max(current_mtime, float(hash(db_watermark) & 0x7FFFFFFF))
+        st.session_state.raw_df = load_aggregated_data(effective_sig, run_id=run_id)
+        st.session_state.order_df = load_order_shipping_summary(effective_sig, run_id=run_id)
         # Expand "All Time" date range automatically so newly arrived incremental dates are immediately visible
         if st.session_state.get("date_preset", "All Time") == "All Time":
             st.session_state.selected_dates = None
