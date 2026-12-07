@@ -26,8 +26,11 @@ from modals import export_report_modal, confirm_logout_dialog, chart_deep_dive_m
 @st.fragment(run_every=5)
 def watch_pipeline_signal():
     current_mtime = get_pipeline_signal_mtime()
-    last_mtime = st.session_state.get("last_signal_mtime", 0.0)
-    if last_mtime is not None and current_mtime > last_mtime:
+    last_mtime = st.session_state.get("last_signal_mtime")
+    if last_mtime is None:
+        st.session_state.last_signal_mtime = current_mtime
+        return
+    if current_mtime > last_mtime:
         st.session_state.last_signal_mtime = current_mtime
         run_id = st.session_state.get("selected_run_id", "store_v1")
         from data import ensure_dashboard_summary_tables
