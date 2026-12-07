@@ -209,8 +209,6 @@ def render_login_screen():
           if (oldOverlay) oldOverlay.remove();
 
           function showInstantLoader(label) {
-            const mainBox = pDoc.querySelector('[data-testid="stMainBlockContainer"]');
-            if (mainBox) mainBox.style.setProperty('opacity', '0', 'important');
             const form = pDoc.querySelector('[data-testid="stForm"]');
             if (form) form.style.setProperty('display', 'none', 'important');
             const pBtn = pDoc.querySelector('.st-key-login_pres_btn');
@@ -786,12 +784,11 @@ def render_documentation_portal():
                     f"window.__INJECTED_SLIDES__ = {json.dumps(slide_uris)};",
                     1,
                 )
-        else:
-            html_src = html_src.replace(
-                "</body>",
-                "<script>try{const e=window.parent.document.getElementById('instantDocLoader');if(e)e.remove();}catch(err){}</script></body>",
-                1,
-            )
+        html_src = html_src.replace(
+            "</body>",
+            "<script>try{const p=window.parent.document;const m=p.querySelector('[data-testid=\"stMainBlockContainer\"]');if(m)m.style.removeProperty('opacity');const e=p.getElementById('instantDocLoader');if(e)e.remove();}catch(err){}</script></body>",
+            1,
+        )
         # Hide duplicate standalone header links when embedded under native Streamlit nav bar
         embed_css = "<style>.star-cta, .nav-btn { display: none !important; }</style></head>"
         html_src = html_src.replace("</head>", embed_css, 1)
