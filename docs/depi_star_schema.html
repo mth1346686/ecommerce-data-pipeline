@@ -550,8 +550,11 @@
     }
 
     function fitToScreen() {
-      initialZoom = Math.min(viewport.clientWidth / 1560, viewport.clientHeight / 1010, 0.96);
-      centerCanvas(Math.max(0.24, initialZoom));
+      const vw = viewport.clientWidth;
+      const vh = viewport.clientHeight;
+      if (vw < 50 || vh < 50) return;
+      initialZoom = Math.min(vw / 1560, vh / 1010, 0.96);
+      centerCanvas(Math.max(0.20, initialZoom));
     }
 
     function resetLayout() {
@@ -665,11 +668,17 @@
       canvas.style.transition = 'transform 0.08s ease-out';
     });
 
-    window.addEventListener('load', () => {
+    function initSchemaView() {
       fitToScreen();
       drawConnectors();
-    });
-    window.addEventListener('resize', () => { fitToScreen(); });
+    }
+    window.addEventListener('DOMContentLoaded', initSchemaView);
+    window.addEventListener('load', initSchemaView);
+    window.addEventListener('resize', fitToScreen);
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => { fitToScreen(); drawConnectors(); }).observe(viewport);
+    }
+    setTimeout(initSchemaView, 250);
   </script>
 </body>
 </html>

@@ -731,9 +731,16 @@ def render_documentation_portal():
           min-width: 47% !important;
           flex: 1 1 47% !important;
         }
+        [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:last-child {
+          display: none !important;
+        }
         [data-testid="stHorizontalBlock"] button {
           padding: 6px 8px !important;
           font-size: 12px !important;
+        }
+        iframe[height="840"] {
+          height: 76dvh !important;
+          min-height: 460px !important;
         }
       }
     </style>
