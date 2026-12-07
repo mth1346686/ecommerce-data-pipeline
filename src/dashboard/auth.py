@@ -100,23 +100,42 @@ def render_login_screen():
         box-shadow: 0 0 30px rgba(0, 240, 255, 0.50) !important;
       }
       @media (max-width: 768px) {
+        html, body, [data-testid="stAppViewContainer"], [data-testid="stMainBlockContainer"] {
+          overflow-y: auto !important;
+          overflow-x: hidden !important;
+          height: auto !important;
+          min-height: 100dvh !important;
+          justify-content: flex-start !important;
+          padding: 1rem 0.75rem 1.5rem 0.75rem !important;
+        }
+        [data-testid="stForm"] {
+          padding: 1.35rem 1.15rem 1.15rem 1.15rem !important;
+          max-width: 440px !important;
+          margin: 0 auto !important;
+        }
+        .login-cyber-shield {
+          width: 54px !important;
+          height: 54px !important;
+          margin: 6px auto 10px auto !important;
+        }
+        .login-title-text {
+          font-size: 1.3rem !important;
+        }
         .st-key-login_pres_btn, .st-key-login_road_btn {
           position: static !important;
           top: auto !important;
           left: auto !important;
           right: auto !important;
           width: 100% !important;
-          max-width: 420px !important;
+          max-width: 440px !important;
           margin: 10px auto 0 auto !important;
+          display: block !important;
         }
         .st-key-login_pres_btn button, .st-key-login_road_btn button {
           width: 100% !important;
-          padding: 10px 16px !important;
+          padding: 11px 16px !important;
           font-size: 13.5px !important;
           justify-content: center !important;
-        }
-        .block-container {
-          padding-top: 1.5rem !important;
         }
       }
     </style>
