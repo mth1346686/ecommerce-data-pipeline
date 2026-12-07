@@ -1,0 +1,893 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DEPI — E-Commerce Data Pipeline Roadmap</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap');
+
+    :root {
+      --deep-blue: #0F294A;
+      --blue-mid: #1D4ED8;
+      --purple: #6D28D9;
+      --cyan: #0891B2;
+      --orange: #EA580C;
+      --green: #059669;
+      --bg: #F4F7FB;
+      --card-bg: rgba(255, 255, 255, 0.90);
+      --border: rgba(15, 41, 74, 0.10);
+      --text-main: #0F172A;
+      --text-muted: #475569;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      min-height: 100vh;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: var(--bg);
+      color: var(--text-main);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .slide {
+      position: relative;
+      max-width: 1680px;
+      margin: 0 auto;
+      padding: 22px 32px 26px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      background:
+        radial-gradient(circle at 8% 12%, rgba(8, 145, 178, 0.10) 0%, transparent 38%),
+        radial-gradient(circle at 92% 14%, rgba(109, 40, 217, 0.09) 0%, transparent 40%),
+        radial-gradient(circle at 82% 88%, rgba(29, 78, 216, 0.08) 0%, transparent 42%),
+        linear-gradient(135deg, #F8FAFC 0%, #EFF4FA 100%);
+      border-radius: 24px;
+    }
+
+    /* Subtle animated engineering dot grid */
+    .slide::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background-image: radial-gradient(rgba(15, 41, 74, 0.07) 1.2px, transparent 1.2px);
+      background-size: 26px 26px;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .slide > * { position: relative; z-index: 1; }
+
+    /* ================= ANIMATED GLOWING BORDER MIXIN ================= */
+    .glow-box {
+      position: relative;
+      background: var(--card-bg);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: 0 10px 28px rgba(15, 41, 74, 0.06);
+      overflow: visible;
+      transition: transform 0.25s ease, box-shadow 0.25s ease;
+    }
+
+    .glow-box::after {
+      content: "";
+      position: absolute;
+      inset: -1.5px;
+      border-radius: 19px;
+      padding: 1.5px;
+      background: linear-gradient(120deg, transparent 20%, rgba(8, 145, 178, 0.55), rgba(109, 40, 217, 0.55), rgba(5, 150, 105, 0.55), transparent 80%);
+      background-size: 260% 260%;
+      -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+      -webkit-mask-composite: xor;
+      mask-composite: exclude;
+      animation: borderSweep 5s linear infinite;
+      pointer-events: none;
+    }
+
+    .glow-box:hover {
+      transform: translateY(-3px);
+      box-shadow: 0 16px 36px rgba(15, 41, 74, 0.11);
+    }
+
+    @keyframes borderSweep {
+      0%   { background-position: 0% 50%; }
+      50%  { background-position: 100% 50%; }
+      100% { background-position: 0% 50%; }
+    }
+
+    @keyframes fadeSlideUp {
+      from { opacity: 0; transform: translateY(14px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+
+    .animate-in {
+      animation: fadeSlideUp 0.6s ease-out both;
+    }
+
+    /* ================= HEADER ================= */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px 24px;
+      gap: 18px;
+    }
+
+    .depi-brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding-right: 20px;
+      border-right: 1.5px solid rgba(15, 41, 74, 0.12);
+      flex-shrink: 0;
+    }
+
+    .depi-mark {
+      width: 54px;
+      height: 54px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, var(--deep-blue) 0%, var(--blue-mid) 55%, var(--cyan) 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      font-weight: 800;
+      font-size: 17px;
+      box-shadow: 0 8px 18px rgba(29, 78, 216, 0.25);
+    }
+
+    .depi-title { font-size: 19px; font-weight: 800; color: var(--deep-blue); line-height: 1.1; }
+    .depi-sub { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+    .depi-track {
+      display: inline-block;
+      margin-top: 3px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--purple);
+      background: rgba(109, 40, 217, 0.09);
+      padding: 2px 9px;
+      border-radius: 999px;
+    }
+
+    .project-title-block { flex: 1; }
+    .project-title {
+      font-size: 28px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      background: linear-gradient(90deg, var(--deep-blue) 0%, var(--blue-mid) 55%, var(--purple) 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      line-height: 1.15;
+    }
+
+    .project-summary {
+      font-size: 14.5px;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+
+    .star-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 18px;
+      border-radius: 12px;
+      font-size: 14px;
+      font-weight: 800;
+      color: #FFFFFF;
+      text-decoration: none;
+      background: linear-gradient(135deg, var(--purple) 0%, var(--blue-mid) 55%, var(--cyan) 100%);
+      background-size: 200% 200%;
+      animation: borderSweep 3.5s ease infinite;
+      box-shadow: 0 8px 22px rgba(109, 40, 217, 0.30);
+      transition: transform 0.2s ease, box-shadow 0.2s ease;
+      flex-shrink: 0;
+    }
+
+    .star-cta:hover {
+      transform: translateY(-2px) scale(1.03);
+      box-shadow: 0 12px 28px rgba(8, 145, 178, 0.40);
+    }
+
+    /* ================= ROADMAP CARDS ================= */
+    .roadmap-row {
+      display: grid;
+      grid-template-columns: 1fr 28px 1fr 28px 1fr 28px 1fr;
+      align-items: stretch;
+    }
+
+    .card {
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .accent-bar { position: absolute; top: 0; left: 0; right: 0; height: 4px; }
+    .bar-orange { background: linear-gradient(90deg, #EA580C, #F97316); }
+    .bar-blue   { background: linear-gradient(90deg, #0F294A, #2563EB); }
+    .bar-cyan   { background: linear-gradient(90deg, #0891B2, #06B6D4); }
+    .bar-purple { background: linear-gradient(90deg, #6D28D9, #8B5CF6); }
+    .bar-green  { background: linear-gradient(90deg, #059669, #10B981); }
+
+    .card-head { display: flex; align-items: center; gap: 11px; }
+    .icon-box {
+      width: 40px;
+      height: 40px;
+      border-radius: 11px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .icon-orange { background: rgba(234, 88, 12, 0.11); color: var(--orange); }
+    .icon-blue   { background: rgba(29, 78, 216, 0.11); color: var(--blue-mid); }
+    .icon-cyan   { background: rgba(8, 145, 178, 0.11); color: var(--cyan); }
+    .icon-purple { background: rgba(109, 40, 217, 0.11); color: var(--purple); }
+    .icon-green  { background: rgba(5, 150, 105, 0.11); color: var(--green); }
+
+    .card-step { font-size: 10.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); }
+    .card-title { font-size: 18px; font-weight: 800; color: var(--deep-blue); }
+
+    .bullet-list { list-style: none; display: flex; flex-direction: column; gap: 9px; }
+    .bullet-list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      color: #1E293B;
+      line-height: 1.35;
+    }
+
+    .dot { width: 7px; height: 7px; border-radius: 50%; margin-top: 6px; flex-shrink: 0; }
+    .dot-orange { background: var(--orange); }
+    .dot-blue   { background: var(--blue-mid); }
+    .dot-cyan   { background: var(--cyan); }
+
+    .muted-tag { font-weight: 500; color: var(--text-muted); font-size: 13px; }
+
+    /* Animated Flow Arrow */
+    .connector-col { display: flex; align-items: center; justify-content: center; }
+    .pulse-arrow {
+      animation: arrowPulse 1.8s ease-in-out infinite;
+    }
+    @keyframes arrowPulse {
+      0%, 100% { transform: translateX(0); opacity: 0.55; }
+      50%      { transform: translateX(4px); opacity: 1; color: var(--cyan); }
+    }
+
+    .phase-chain { display: flex; flex-direction: column; gap: 7px; }
+    .phase-item {
+      display: flex;
+      justify-content: space-between;
+      padding: 6px 11px;
+      border-radius: 9px;
+      background: rgba(109, 40, 217, 0.05);
+      border: 1px solid rgba(109, 40, 217, 0.14);
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--deep-blue);
+    }
+    .phase-item span:last-child { font-size: 12px; font-weight: 600; color: var(--purple); }
+
+    /* ================= ARCHITECTURE FLOW ================= */
+    .arch-panel { padding: 18px 22px; }
+    .section-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+    .section-badge {
+      font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em;
+      padding: 4px 10px; border-radius: 999px; background: rgba(15, 41, 74, 0.08); color: var(--deep-blue);
+    }
+    .section-heading { font-size: 19px; font-weight: 800; color: var(--deep-blue); margin-left: 10px; }
+
+    .arch-canvas {
+      display: grid;
+      grid-template-columns: 1fr 22px 1fr 22px 1.05fr 22px 1fr 22px 1.15fr 22px 1fr;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+      padding: 16px;
+      border-radius: 15px;
+      background: linear-gradient(180deg, rgba(248, 250, 252, 0.9), rgba(241, 245, 249, 0.75));
+      border: 1px solid rgba(15, 41, 74, 0.08);
+    }
+
+    .arch-stage { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .arch-node {
+      width: 100%;
+      min-width: 0;
+      padding: 11px 12px;
+      border-radius: 13px;
+      background: #FFFFFF;
+      border: 1px solid rgba(15, 41, 74, 0.11);
+      box-shadow: 0 6px 16px rgba(15, 41, 74, 0.05);
+      transition: transform 0.2s ease, box-shadow 0.2s ease;
+      cursor: pointer;
+      position: relative;
+    }
+    .arch-node:hover {
+      transform: translateY(-3px);
+      box-shadow: 0 10px 24px rgba(8, 145, 178, 0.22);
+      border-color: var(--cyan);
+    }
+    .node-hint {
+      display: inline-block;
+      margin-top: 6px;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--cyan);
+      opacity: 0.85;
+    }
+
+    /* Centered Interactive Modal */
+    .arch-modal-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 99999;
+      background: rgba(6, 11, 25, 0.72);
+      backdrop-filter: blur(8px);
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .arch-modal-overlay.open {
+      display: flex;
+      animation: fadeSlideUp 0.22s ease-out;
+    }
+    .arch-modal-card {
+      width: 100%;
+      max-width: 620px;
+      background: #FFFFFF;
+      border-radius: 22px;
+      padding: 28px 30px;
+      box-shadow: 0 25px 60px rgba(6, 11, 25, 0.45);
+      border: 1.5px solid rgba(8, 145, 178, 0.35);
+      position: relative;
+    }
+    .arch-modal-close {
+      position: absolute;
+      top: 18px;
+      right: 18px;
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: none;
+      background: #F1F5F9;
+      color: #0F172A;
+      font-size: 16px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .arch-modal-close:hover { background: #E2E8F0; }
+    .arch-modal-badge {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: rgba(8, 145, 178, 0.12);
+      color: var(--cyan);
+      margin-bottom: 10px;
+    }
+    .arch-modal-title {
+      font-size: 24px;
+      font-weight: 800;
+      color: var(--deep-blue);
+      margin-bottom: 10px;
+    }
+    .arch-modal-desc {
+      font-size: 15px;
+      color: #334155;
+      line-height: 1.6;
+      margin-bottom: 16px;
+    }
+    .arch-modal-tech {
+      background: #F8FAFC;
+      border: 1px solid rgba(15, 41, 74, 0.10);
+      border-radius: 14px;
+      padding: 14px 16px;
+      font-size: 13.5px;
+      color: #0F172A;
+      line-height: 1.55;
+    }
+    .arch-modal-tech strong { color: var(--purple); }
+    .arch-node.orange { border-top: 3.5px solid var(--orange); }
+    .arch-node.cyan   { border-top: 3.5px solid var(--cyan); }
+    .arch-node.purple { border-top: 3.5px solid var(--purple); }
+    .arch-node.blue   { border-top: 3.5px solid var(--blue-mid); }
+    .arch-node.deep   { border-top: 3.5px solid var(--deep-blue); }
+    .arch-node.green  { border-top: 3.5px solid var(--green); }
+
+    .arch-node-title { font-size: 14px; font-weight: 800; color: var(--deep-blue); }
+    .arch-node-sub { font-size: 12px; font-weight: 500; color: var(--text-muted); margin-top: 3px; line-height: 1.3; }
+
+    .dual-lane {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 10px;
+      border-radius: 14px;
+      background: rgba(109, 40, 217, 0.04);
+      border: 1.5px dashed rgba(109, 40, 217, 0.28);
+    }
+    .lane-label { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.07em; color: var(--purple); text-align: center; }
+
+    /* Animated Live Data Packet Track */
+    .flow-track {
+      position: relative;
+      width: 100%;
+      height: 4px;
+      background: rgba(8, 145, 178, 0.22);
+      border-radius: 99px;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .flow-track::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: -14px;
+      width: 14px;
+      height: 100%;
+      border-radius: 99px;
+      background: linear-gradient(90deg, transparent, var(--cyan), var(--purple));
+      animation: packetMove 1.4s linear infinite;
+    }
+    @keyframes packetMove {
+      to { left: 36px; }
+    }
+
+    /* ================= BOTTOM BAND ================= */
+    .bottom-row {
+      display: grid;
+      grid-template-columns: 1.1fr 1fr 1fr;
+      gap: 18px;
+    }
+
+    .tech-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+    .tech-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: 10px;
+      background: #FFFFFF;
+      border: 1px solid rgba(15, 41, 74, 0.10);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--deep-blue);
+    }
+    .tech-dot { width: 8px; height: 8px; border-radius: 50%; }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .mini-kpi {
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: #FFFFFF;
+      border: 1px solid rgba(15, 41, 74, 0.09);
+    }
+    .mini-kpi-val { font-family: 'JetBrains Mono', monospace; font-size: 18px; font-weight: 800; color: var(--deep-blue); }
+    .mini-kpi-lbl { font-size: 11.5px; font-weight: 600; color: var(--text-muted); margin-top: 2px; }
+
+    .outcomes-list { display: flex; flex-direction: column; gap: 8px; }
+    .outcome-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: rgba(5, 150, 105, 0.06);
+      border: 1px solid rgba(5, 150, 105, 0.18);
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--deep-blue);
+    }
+    .check-circle {
+      width: 20px; height: 20px; border-radius: 50%;
+      background: var(--green); color: #fff;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 800; flex-shrink: 0;
+    }
+
+    /* ================= RESPONSIVE (LAPTOP / TABLET / MOBILE) ================= */
+    @media (max-width: 1120px) {
+      .slide { padding: 16px 18px; border-radius: 16px; }
+      .roadmap-row { grid-template-columns: 1fr 1fr; gap: 14px; }
+      .roadmap-row > .flow-arrow, .roadmap-row > .arrow-gap { display: none; }
+      .arch-canvas { grid-template-columns: 1fr 1fr; gap: 12px; }
+      .arch-canvas > .flow-arrow, .arch-canvas > .pipe-arrow { display: none; }
+      .bottom-row { grid-template-columns: 1fr 1fr; }
+    }
+
+    @media (max-width: 768px) {
+      .slide { padding: 12px; gap: 12px; border-radius: 12px; }
+      .header, .header-top { flex-direction: column; align-items: flex-start !important; gap: 10px; }
+      .roadmap-row { grid-template-columns: 1fr; gap: 12px; }
+      .arch-canvas { grid-template-columns: 1fr; gap: 10px; padding: 10px; }
+      .bottom-row { grid-template-columns: 1fr; gap: 12px; }
+      .kpi-grid { grid-template-columns: 1fr; }
+      .section-heading { font-size: 16px; margin-left: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="slide">
+
+    <!-- ==================== HEADER ==================== -->
+    <header class="header glow-box animate-in">
+      <div class="depi-brand">
+        <div class="depi-mark">DEPI</div>
+        <div>
+          <div class="depi-title">DEPI</div>
+          <div class="depi-sub">Digital Egypt Pioneers Initiative</div>
+          <div class="depi-track">Track: Data Engineering</div>
+        </div>
+      </div>
+
+      <div class="project-title-block">
+        <h1 class="project-title">E-Commerce Data Pipeline</h1>
+        <p class="project-summary">
+          We turn raw Amazon product snapshots and store transactions into a trusted, real-time analytics warehouse using PostgreSQL, Airflow, and Kafka.
+        </p>
+        <p style="font-size:12.5px; font-weight:700; color:#1D4ED8; margin-top:4px;">
+          Team 5: Mahmoud Tarek Mahmoud Hafez · Mohamed Ahmed Fathy El-Deeb · Mahmoud Abdelnaby Refaat Ibrahim
+        </p>
+      </div>
+
+      <a class="star-cta" href="depi_star_schema.html">
+        ⭐ Explore Snowflake Schema →
+      </a>
+    </header>
+
+    <!-- ==================== TOP ROADMAP (STORYTELLING) ==================== -->
+    <section class="roadmap-row animate-in" style="animation-delay: 0.1s;">
+
+      <div class="card glow-box">
+        <div class="accent-bar bar-orange"></div>
+        <div class="card-head">
+          <div class="icon-box icon-orange">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          </div>
+          <div>
+            <div class="card-step">01 · Business Challenge</div>
+            <h2 class="card-title">The Problem</h2>
+          </div>
+        </div>
+        <ul class="bullet-list">
+          <li><span class="dot dot-orange"></span><span>Duplicate Order Risk <span class="muted-tag">— retrying failed pipeline runs can double-count orders and corrupt executive KPIs</span></span></li>
+          <li><span class="dot dot-orange"></span><span>Slow Manual Reporting <span class="muted-tag">— querying 1M+ raw transaction rows directly slows down dashboards and delays decisions</span></span></li>
+          <li><span class="dot dot-orange"></span><span>Lack of Live Visibility <span class="muted-tag">— waiting for manual batch refreshes leaves business teams blind to incoming order spikes</span></span></li>
+        </ul>
+      </div>
+
+      <div class="connector-col">
+        <svg class="pulse-arrow" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2.5"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+      </div>
+
+      <div class="card glow-box">
+        <div class="accent-bar bar-blue"></div>
+        <div class="card-head">
+          <div class="icon-box icon-blue">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+          </div>
+          <div>
+            <div class="card-step">02 · Business Impact</div>
+            <h2 class="card-title">The Solution</h2>
+          </div>
+        </div>
+        <ul class="bullet-list">
+          <li><span class="dot dot-blue"></span><span>Unified Product Catalog <span class="muted-tag">— standardizes 1,623 Amazon products into one clean, verified master store</span></span></li>
+          <li><span class="dot dot-blue"></span><span>Idempotent Data Pipeline <span class="muted-tag">— guarantees zero duplicate rows across both Airflow batch runs and Kafka streams</span></span></li>
+          <li><span class="dot dot-blue"></span><span>Trusted Snowflake Schema <span class="muted-tag">— separates realized revenue from failed orders in PostgreSQL 16 for instant BI reporting</span></span></li>
+        </ul>
+      </div>
+
+      <div class="connector-col">
+        <svg class="pulse-arrow" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2.5"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+      </div>
+
+      <div class="card glow-box">
+        <div class="accent-bar bar-cyan"></div>
+        <div class="card-head">
+          <div class="icon-box icon-cyan">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+          </div>
+          <div>
+            <div class="card-step">03 · Data Trust</div>
+            <h2 class="card-title">Key Guarantees</h2>
+          </div>
+        </div>
+        <ul class="bullet-list">
+          <li><span class="dot dot-cyan"></span><span>Zero Duplicate Orders <span class="muted-tag">— repeating any batch adds 0 duplicate rows</span></span></li>
+          <li><span class="dot dot-cyan"></span><span>Automated Quality Checks <span class="muted-tag">— validates file integrity &amp; business rules</span></span></li>
+          <li><span class="dot dot-cyan"></span><span>Verified Net Revenue <span class="muted-tag">— exact reconciliation before publishing to BI</span></span></li>
+        </ul>
+      </div>
+
+      <div class="connector-col">
+        <svg class="pulse-arrow" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2.5"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+      </div>
+
+      <div class="card glow-box">
+        <div class="accent-bar bar-purple"></div>
+        <div class="card-head">
+          <div class="icon-box icon-purple">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          </div>
+          <div>
+            <div class="card-step">04 · Step-by-Step</div>
+            <h2 class="card-title">Pipeline Journey</h2>
+          </div>
+        </div>
+        <div class="phase-chain">
+          <div class="phase-item"><span>1. Collect &amp; Clean</span><span>Catalog Staging</span></div>
+          <div class="phase-item"><span>2. Generate &amp; Check</span><span>Orders + Rules</span></div>
+          <div class="phase-item"><span>3. Orchestrate &amp; Stream</span><span>Airflow &amp; Kafka</span></div>
+          <div class="phase-item"><span>4. Build Warehouse</span><span>Snowflake Schema + QC</span></div>
+          <div class="phase-item"><span>5. Visualize &amp; Report</span><span>Power BI + Web</span></div>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- ==================== LIVE ANIMATED ARCHITECTURE ==================== -->
+    <section class="arch-panel glow-box animate-in" style="animation-delay: 0.2s;">
+      <div class="section-header">
+        <div style="display:flex; align-items:center;">
+          <span class="section-badge">Live Data Flow</span>
+          <h2 class="section-heading">How Data Travels From Raw Pages to Executive Dashboards</h2>
+        </div>
+      </div>
+
+      <div class="arch-canvas">
+        <div class="arch-stage">
+          <div class="arch-node orange" onclick="openArchModal('amazon')">
+            <div class="arch-node-title">1. Prepare Catalog</div>
+            <div class="arch-node-sub">Amazon pages → Clean + classify → 1,623 snapshot</div>
+            <span class="node-hint">Click for details ↗</span>
+          </div>
+          <div class="arch-node orange" onclick="openArchModal('generator')">
+            <div class="arch-node-title">2. Store Generator</div>
+            <div class="arch-node-sub">Synthetic generator → Batch files (CSV/JSONL)</div>
+            <span class="node-hint">Click for details ↗</span>
+          </div>
+        </div>
+
+        <div class="flow-track"></div>
+
+        <div class="arch-stage">
+          <div class="arch-node cyan" onclick="openArchModal('validator')">
+            <div class="arch-node-title">3. Batch Validation</div>
+            <div class="arch-node-sub">Keys, amounts, statuses &amp; integrity checks</div>
+            <span class="node-hint">Click for details ↗</span>
+          </div>
+        </div>
+
+        <div class="flow-track"></div>
+
+        <div class="arch-stage">
+          <div class="dual-lane">
+            <div class="lane-label">4. Two Entry Points, One Core</div>
+            <div class="arch-node purple" onclick="openArchModal('airflow')">
+              <div class="arch-node-title">Batch · Airflow (5 tasks)</div>
+              <div class="arch-node-sub">extract → validate → transform → load → quality</div>
+              <span class="node-hint">Click for details ↗</span>
+            </div>
+            <div class="arch-node purple" onclick="openArchModal('kafka')">
+              <div class="arch-node-title">Kafka · Micro-Batch</div>
+              <div class="arch-node-sub">prepare+publish → topic (1p) → consumer → commit offset</div>
+              <span class="node-hint">Click for details ↗</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="flow-track"></div>
+
+        <div class="arch-stage">
+          <div class="arch-node blue" onclick="openArchModal('loader')">
+            <div class="arch-node-title">5. PostgreSQL Store</div>
+            <div class="arch-node-sub">staging → store + batch ledger &amp; watermark</div>
+            <span class="node-hint">Click for details ↗</span>
+          </div>
+        </div>
+
+        <div class="flow-track"></div>
+
+        <div class="arch-stage">
+          <div class="arch-node deep" onclick="openArchModal('warehouse')">
+            <div class="arch-node-title">6. Snowflake Warehouse</div>
+            <div class="arch-node-sub">warehouse (fact_sales + dims) → reporting views</div>
+            <span class="node-hint">Click for details ↗</span>
+          </div>
+        </div>
+
+        <div class="flow-track"></div>
+
+        <div class="arch-stage">
+          <div class="arch-node green" onclick="openArchModal('bi')">
+            <div class="arch-node-title">7. Power BI &amp; Web Dashboard</div>
+            <div class="arch-node-sub">Power BI (Import mode) &amp; auto-sync Web Dashboard</div>
+            <span class="node-hint">Click for details ↗</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== BOTTOM BAND ==================== -->
+    <section class="bottom-row animate-in" style="animation-delay: 0.3s;">
+
+      <div class="card glow-box">
+        <div class="accent-bar bar-blue"></div>
+        <div class="card-head">
+          <div class="icon-box icon-blue">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+          </div>
+          <div>
+            <div class="card-step">Tools &amp; Frameworks</div>
+            <h2 class="card-title">Technology Stack</h2>
+          </div>
+        </div>
+        <div class="tech-grid">
+          <div class="tech-badge"><span class="tech-dot" style="background:#2563EB;"></span>Python 3.11</div>
+          <div class="tech-badge"><span class="tech-dot" style="background:#0F294A;"></span>PostgreSQL 16</div>
+          <div class="tech-badge"><span class="tech-dot" style="background:#0891B2;"></span>Apache Airflow 3.2.2</div>
+          <div class="tech-badge"><span class="tech-dot" style="background:#6D28D9;"></span>Apache Kafka</div>
+          <div class="tech-badge"><span class="tech-dot" style="background:#1D4ED8;"></span>Pandas</div>
+          <div class="tech-badge"><span class="tech-dot" style="background:#0284C7;"></span>Docker Compose</div>
+          <div class="tech-badge"><span class="tech-dot" style="background:#059669;"></span>psycopg</div>
+          <div class="tech-badge"><span class="tech-dot" style="background:#EA580C;"></span>Playwright &amp; BS4</div>
+          <div class="tech-badge"><span class="tech-dot" style="background:#D97706;"></span>Power BI</div>
+          <div class="tech-badge"><span class="tech-dot" style="background:#00B4D8;"></span>Web Dashboard (Streamlit)</div>
+          <div class="tech-badge"><span class="tech-dot" style="background:#475569;"></span>unittest</div>
+        </div>
+      </div>
+
+      <div class="card glow-box">
+        <div class="accent-bar bar-cyan"></div>
+        <div class="card-head">
+          <div class="icon-box icon-cyan">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+          </div>
+          <div>
+            <div class="card-step">Verified Scale</div>
+            <h2 class="card-title">Data &amp; Revenue Scale</h2>
+          </div>
+        </div>
+        <div class="kpi-grid">
+          <div class="mini-kpi">
+            <div class="mini-kpi-val">1,020,000+</div>
+            <div class="mini-kpi-lbl">FactSales Order Lines</div>
+          </div>
+          <div class="mini-kpi">
+            <div class="mini-kpi-val">408,000+</div>
+            <div class="mini-kpi-lbl">Processed Orders</div>
+          </div>
+          <div class="mini-kpi">
+            <div class="mini-kpi-val">102,000+</div>
+            <div class="mini-kpi-lbl">Customers · 1,623 Products</div>
+          </div>
+          <div class="mini-kpi">
+            <div class="mini-kpi-val" style="color: var(--green);">EGP 4.01B+</div>
+            <div class="mini-kpi-lbl">Reconciled Revenue</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card glow-box">
+        <div class="accent-bar bar-green"></div>
+        <div class="card-head">
+          <div class="icon-box icon-green">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          </div>
+          <div>
+            <div class="card-step">Deliverables</div>
+            <h2 class="card-title">Project Outcomes</h2>
+          </div>
+        </div>
+        <div class="outcomes-list">
+          <div class="outcome-item"><span class="check-circle">✓</span><span>End-to-End Batch (Airflow) &amp; Stream (Kafka)</span></div>
+          <div class="outcome-item"><span class="check-circle">✓</span><span>PostgreSQL Snowflake Schema &amp; Reporting Views</span></div>
+          <div class="outcome-item"><span class="check-circle">✓</span><span>Zero-Waste Auto-Refreshing Live Dashboard</span></div>
+          <div class="outcome-item"><span class="check-circle">✓</span><span>0 Invalid Rows &amp; 12/12 Passing Offline Tests</span></div>
+        </div>
+      </div>
+
+    </section>
+
+  </div>
+
+  <!-- Interactive Architecture Step Modal -->
+  <div id="archModal" class="arch-modal-overlay" onclick="if(event.target===this) closeArchModal()">
+    <div class="arch-modal-card">
+      <button class="arch-modal-close" onclick="closeArchModal()" aria-label="Close">✕</button>
+      <div class="arch-modal-badge" id="modalBadge">Step Details</div>
+      <h3 class="arch-modal-title" id="modalTitle">Title</h3>
+      <p class="arch-modal-desc" id="modalDesc"></p>
+      <div class="arch-modal-tech" id="modalTech"></div>
+    </div>
+  </div>
+
+  <script>
+    const ARCH_STEPS = {
+      amazon: {
+        badge: "Step 1 · Amazon Catalog Scraping & Cleaning",
+        title: "Amazon Product Scraping & Staging",
+        desc: "Collects real Amazon product pages, cleans titles, prices, and ratings, and saves a reviewed master catalog.",
+        tech: "<strong>What Happens:</strong> HTML pages are parsed, cleaned, and loaded into PostgreSQL staging.<br><strong>Key Output:</strong> 1,623 verified products ready for store simulation.<br><strong>Business Value:</strong> Grounds all analytics in real-world product categories and prices."
+      },
+      generator: {
+        badge: "Step 2 · Synthetic Store Generation",
+        title: "Store & Incremental Batch Generator",
+        desc: "Generates realistic customer profiles, multi-line orders, discounts, shipping fees, and payments linked to the catalog.",
+        tech: "<strong>What Happens:</strong> Builds baseline (1M+ lines) and incremental batches from committed store state.<br><strong>Key Output:</strong> Structured CSV &amp; JSONL batches with manifest metadata.<br><strong>Business Value:</strong> Enables safe, repeatable testing at enterprise scale."
+      },
+      validator: {
+        badge: "Step 3 · Automated Batch Validation",
+        title: "Data Quality & Integrity Gate",
+        desc: "Audits every generated batch against strict business rules before any database write begins.",
+        tech: "<strong>What Happens:</strong> Checks customer/product links, price bounds, and order-to-payment totals.<br><strong>Key Output:</strong> Certified batch approved for ingestion.<br><strong>Business Value:</strong> Blocks corrupted or inconsistent records from entering the warehouse."
+      },
+      airflow: {
+        badge: "Step 3A · Scheduled & Manual Workflows",
+        title: "Apache Airflow 3.2.2 DAGs",
+        desc: "Coordinates batch processing step-by-step with automated retries and full execution tracking.",
+        tech: "<strong>What Happens:</strong> Runs Extract → Validate → Transform → Load → Quality Check in sequence.<br><strong>Key Output:</strong> Auditable batch runs with automatic recovery on failure.<br><strong>Business Value:</strong> Eliminates manual intervention and guarantees reliable operations."
+      },
+      kafka: {
+        badge: "Step 3B · Real-Time Streaming",
+        title: "Apache Kafka Micro-Batch Stream",
+        desc: "Streams new order batches continuously so updates reach the analytics warehouse in near real time.",
+        tech: "<strong>What Happens:</strong> Publishes new batches to a Kafka topic and processes them immediately.<br><strong>Key Output:</strong> Instant, decoupled data delivery.<br><strong>Business Value:</strong> Keeps executive dashboards fresh without waiting for scheduled jobs."
+      },
+      loader: {
+        badge: "Step 4 · Safe Ingestion",
+        title: "Pandas & Transactional Store Loader",
+        desc: "Transforms order data in memory and loads it into PostgreSQL with strict duplicate protection.",
+        tech: "<strong>What Happens:</strong> Tracks every committed batch in a ledger before inserting rows.<br><strong>Key Output:</strong> Clean operational store tables with zero duplicate orders.<br><strong>Business Value:</strong> Re-running any batch is 100% safe and never inflates totals."
+      },
+      warehouse: {
+        badge: "Step 5 · Analytics Model",
+        title: "PostgreSQL 16 Snowflake Schema",
+        desc: "Organizes sales into a central FactSales table linked to Product, Customer, Location, and Date dimensions.",
+        tech: "<strong>What Happens:</strong> Builds the Snowflake Schema and reconciles all counts and EGP revenue.<br><strong>Key Output:</strong> Fast, analytics-ready tables across 1M+ order lines.<br><strong>Business Value:</strong> Separates completed revenue from cancelled/failed orders accurately."
+      },
+      bi: {
+        badge: "Step 6 · Reporting & Insights",
+        title: "Power BI & Web Dashboard",
+        desc: "Delivers live KPIs, geographic trends, and executive reports across both Power BI and our Web Dashboard.",
+        tech: "<strong>What Happens:</strong> Automatically refreshes the Web Dashboard whenever new batches finish.<br><strong>Key Output:</strong> Live KPIs, Donut charts, City rankings, and Excel/PDF exports.<br><strong>Business Value:</strong> Gives decision-makers instant visibility with zero manual refreshes."
+      }
+    };
+
+    function openArchModal(key) {
+      const item = ARCH_STEPS[key];
+      if (!item) return;
+      document.getElementById('modalBadge').textContent = item.badge;
+      document.getElementById('modalTitle').textContent = item.title;
+      document.getElementById('modalDesc').textContent = item.desc;
+      document.getElementById('modalTech').innerHTML = item.tech;
+      document.getElementById('archModal').classList.add('open');
+    }
+
+    function closeArchModal() {
+      document.getElementById('archModal').classList.remove('open');
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeArchModal();
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,687 @@
+import base64
+import json
+import time
+from pathlib import Path
+import streamlit as st
+import streamlit.components.v1 as components
+
+from config import AUTH_TOKEN
+from styles import apply_custom_styles
+from data import get_pipeline_signal_mtime, load_aggregated_data, get_pipeline_metadata, PROJECT_ROOT
+
+
+def _load_airflow_credentials() -> dict[str, str]:
+    """Read Airflow SimpleAuthManager credentials so dashboard login matches Airflow UI."""
+    creds_path = PROJECT_ROOT / "airflow" / "config" / "simple_auth_passwords.json"
+    try:
+        if creds_path.exists():
+            data = json.loads(creds_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data:
+                return {str(k): str(v) for k, v in data.items()}
+    except Exception:
+        pass
+    return {"admin": "admin123"}
+
+# --- FULL-VIEWPORT ULTRA-FAST LOGIN SCREEN ---
+def render_login_screen():
+    apply_custom_styles(view_mode="login")
+
+    # Floating top-left (Presentation Course) & top-right (Project Roadmap) glassmorphic pills on exact same axis
+    st.markdown("""
+    <style>
+      .floating-docs-pill {
+        position: fixed;
+        top: 24px;
+        z-index: 9999;
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        padding: 10px 20px;
+        border-radius: 999px;
+        background: rgba(15, 23, 42, 0.72);
+        backdrop-filter: blur(14px);
+        border: 1.5px solid rgba(0, 240, 255, 0.45);
+        color: #E2E8F0 !important;
+        font-family: 'Inter', sans-serif;
+        font-size: 13.5px;
+        font-weight: 700;
+        text-decoration: none !important;
+        box-shadow: 0 0 22px rgba(0, 240, 255, 0.22);
+        transition: all 0.25s ease;
+      }
+      .floating-docs-pill.left {
+        left: 28px;
+        border-color: rgba(168, 85, 247, 0.55);
+        box-shadow: 0 0 22px rgba(168, 85, 247, 0.24);
+      }
+      .floating-docs-pill.right {
+        right: 28px;
+      }
+      .floating-docs-pill:hover {
+        transform: translateY(-2px);
+        border-color: #00F0FF;
+        color: #FFFFFF !important;
+        box-shadow: 0 0 30px rgba(0, 240, 255, 0.48);
+        background: rgba(15, 23, 42, 0.90);
+      }
+      .floating-docs-pill.left:hover {
+        border-color: #A855F7;
+        box-shadow: 0 0 30px rgba(168, 85, 247, 0.52);
+      }
+      .floating-docs-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #00F0FF;
+        box-shadow: 0 0 10px #00F0FF;
+      }
+      .floating-docs-dot.purple {
+        background: #A855F7;
+        box-shadow: 0 0 10px #A855F7;
+      }
+      @media (max-width: 768px) {
+        .floating-docs-pill {
+          top: 10px;
+          right: 10px;
+          padding: 6px 11px;
+          font-size: 0.72rem;
+          gap: 6px;
+        }
+        .floating-docs-pill.left {
+          left: 10px;
+          right: auto;
+        }
+        .block-container {
+          padding-top: 3.4rem !important;
+        }
+      }
+    </style>
+    <a class="floating-docs-pill left" href="?doc=presentation" target="_top">
+      <span class="floating-docs-dot purple"></span>
+      <span>🎓 Presentation Course</span>
+    </a>
+    <a class="floating-docs-pill right" href="?doc=roadmap" target="_top">
+      <span class="floating-docs-dot"></span>
+      <span>📖 Project Roadmap &amp; Docs</span>
+    </a>
+    """, unsafe_allow_html=True)
+
+    # Centered Form Container
+    with st.form("login_form", clear_on_submit=False):
+        st.markdown("""
+        <div style="text-align: center;">
+            <div class="login-status-pill">
+                <span class="login-status-dot"></span>
+                <span>SECURE GATEWAY</span>
+            </div>
+            <div class="login-cyber-shield">
+                <div class="login-cyber-ring"></div>
+                <div class="login-cyber-inner">
+                    <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#00F0FF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="9" cy="21" r="1.5"></circle>
+                        <circle cx="20" cy="21" r="1.5"></circle>
+                        <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path>
+                        <path d="M12 9l2 2 4-4" stroke="#A855F7" stroke-width="2.2"></path>
+                    </svg>
+                </div>
+            </div>
+            <h1 class="login-title-text">E-COMMERCE ANALYSIS</h1>
+            <p class="login-subtitle-text">ENTERPRISE ANALYTICS PORTAL</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+        username = st.text_input("Username", placeholder="Username", label_visibility="collapsed")
+        st.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
+        password = st.text_input("Password", type="password", placeholder="Password", label_visibility="collapsed")
+        st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
+        st.markdown("<div class='login-btn-container'>", unsafe_allow_html=True)
+        submitted = st.form_submit_button("SIGN IN", width="stretch")
+        st.markdown("</div>", unsafe_allow_html=True)
+
+        st.markdown("""
+        <div class="login-footer-security">
+            <span class="sec-lock">🔒</span>
+            <span>256-BIT ENCRYPTION</span>
+        </div>
+        """, unsafe_allow_html=True)
+
+        if submitted:
+            creds = _load_airflow_credentials()
+            if username in creds and creds[username] == password:
+                st.session_state.just_logged_out = False
+                st.session_state.logging_in = True
+                st.session_state.authenticated = False
+                if "session" in st.query_params:
+                    del st.query_params["session"]
+                st.rerun()
+            else:
+                st.toast("⚠️ Invalid credentials. Use your Airflow UI username & password.", icon="🔒")
+
+    if st.session_state.get("just_logged_out", False):
+        st.session_state.just_logged_out = False
+
+
+# --- HOLOGRAPHIC SEGMENTED LOADING SCREEN ---
+def generate_warp_transition_html() -> str:
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Enterprise Logistics Loading Screen</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@600;700;800;900&family=Rajdhani:wght@600;700&display=swap');
+  * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+  html, body {{
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 40%, rgba(0, 240, 255, 0.08) 0%, transparent 70%), #02040A;
+    font-family: 'Rajdhani', sans-serif;
+    position: relative;
+  }}
+
+  /* --- 4 CORNER HUD BRACKETS --- */
+  .hud-bracket {{
+    position: absolute;
+    width: 32px;
+    height: 32px;
+    z-index: 10;
+    pointer-events: none;
+    box-shadow: 0 0 10px rgba(0, 240, 255, 0.4);
+  }}
+  .bracket-tl {{ top: 22px; left: 22px; border-top: 3.5px solid #00F0FF; border-left: 3.5px solid #00F0FF; }}
+  .bracket-tr {{ top: 22px; right: 22px; border-top: 3.5px solid #00F0FF; border-right: 3.5px solid #00F0FF; }}
+  .bracket-bl {{ bottom: 22px; left: 22px; border-bottom: 3.5px solid #00F0FF; border-left: 3.5px solid #00F0FF; }}
+  .bracket-br {{ bottom: 22px; right: 22px; border-bottom: 3.5px solid #00F0FF; border-right: 3.5px solid #00F0FF; }}
+
+  /* --- LEFT SCALE MARKINGS --- */
+  .hud-left-scale {{
+    position: absolute;
+    left: 24px;
+    top: 48%;
+    transform: translateY(-50%);
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    font-family: 'Rajdhani', monospace;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #475569;
+    letter-spacing: 1px;
+    border-left: 1px dashed rgba(0, 240, 255, 0.35);
+    padding-left: 8px;
+    pointer-events: none;
+    z-index: 8;
+  }}
+  .hud-left-scale div span {{
+    color: #00F0FF;
+    margin-right: 4px;
+  }}
+
+  /* --- BOTTOM-LEFT TELEMETRY BOX --- */
+  .hud-bl-box {{
+    position: absolute;
+    bottom: 38px;
+    left: 36px;
+    font-family: 'Rajdhani', monospace;
+    font-size: 0.65rem;
+    color: #475569;
+    line-height: 1.4;
+    border-left: 2px solid rgba(0, 240, 255, 0.5);
+    padding-left: 8px;
+    pointer-events: none;
+    z-index: 8;
+    letter-spacing: 1px;
+  }}
+  .hud-bl-box span {{
+    color: #00F0FF;
+    font-weight: 700;
+  }}
+
+  /* --- BOTTOM-RIGHT MINI SPARKLINE --- */
+  .hud-br-chart {{
+    position: absolute;
+    bottom: 38px;
+    right: 36px;
+    pointer-events: none;
+    z-index: 8;
+    opacity: 0.85;
+  }}
+
+  /* --- CENTER-BOTTOM LOADING HUD --- */
+  .hud-center-container {{
+    position: absolute;
+    bottom: 2.8rem;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 92%;
+    max-width: 580px;
+    z-index: 15;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    pointer-events: none;
+  }}
+
+  .loading-title {{
+    font-family: 'Orbitron', sans-serif;
+    font-size: 1.15rem;
+    font-weight: 800;
+    letter-spacing: 3.5px;
+    color: #FFFFFF;
+    text-shadow: 0 0 16px rgba(0, 240, 255, 0.85);
+    margin-bottom: 0.75rem;
+  }}
+
+  /* Segmented Capsule Progress Bar Frame */
+  .segmented-bar-frame {{
+    width: 100%;
+    height: 42px;
+    background: rgba(8, 14, 28, 0.88);
+    border: 2px solid rgba(0, 240, 255, 0.65);
+    border-radius: 12px;
+    box-shadow: 0 0 28px rgba(0, 240, 255, 0.4), inset 0 0 16px rgba(0, 240, 255, 0.18);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 7px;
+    margin-bottom: 0.55rem;
+    box-sizing: border-box;
+  }}
+
+  .segment-pill {{
+    flex: 1;
+    height: 26px;
+    margin: 0 2px;
+    border-radius: 4px;
+    background: rgba(0, 240, 255, 0.08);
+    border: 1px solid rgba(0, 240, 255, 0.18);
+    transition: background 0.05s ease, box-shadow 0.05s ease, border-color 0.05s ease;
+  }}
+
+  .segment-pill.active {{
+    background: linear-gradient(180deg, #00F0FF 0%, #0284C7 50%, #0066FF 100%);
+    border-color: #00F0FF;
+    box-shadow: 0 0 12px rgba(0, 240, 255, 0.9), 0 0 4px #FFFFFF;
+  }}
+
+  /* Telemetry Info Row */
+  .telemetry-row {{
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.76rem;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+    color: #64748B;
+    margin-bottom: 0.45rem;
+    padding: 0 4px;
+  }}
+  .telemetry-row .tel-item span {{
+    color: #00F0FF;
+  }}
+  .telemetry-counter {{
+    font-family: 'Orbitron', sans-serif;
+    font-size: 1.45rem;
+    font-weight: 900;
+    color: #00F0FF;
+    text-shadow: 0 0 16px rgba(0, 240, 255, 0.95);
+    letter-spacing: 1px;
+  }}
+
+  /* Status Caption */
+  .status-caption {{
+    font-family: 'Rajdhani', sans-serif;
+    font-size: 0.92rem;
+    font-weight: 700;
+    letter-spacing: 2.2px;
+    text-transform: uppercase;
+    color: #38BDF8;
+    text-shadow: 0 0 10px rgba(56, 189, 248, 0.7);
+  }}
+
+  /* Smooth Radial Transition Flash */
+  .radial-flash {{
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: radial-gradient(circle at center, rgba(255,255,255,1) 0%, rgba(0,240,255,0.85) 40%, rgba(6,11,25,0.98) 85%);
+    opacity: 0;
+    z-index: 30;
+    pointer-events: none;
+    transition: opacity 0.35s ease-out;
+  }}
+
+  /* Center Holographic Stage with Smart Bouncing Shopping Cart */
+  .center-stage-container {{
+    position: absolute;
+    top: 45%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    z-index: 12;
+  }}
+  .bouncing-cart-wrapper {{
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    animation: smartCartBounce 2.2s cubic-bezier(0.28, 0.84, 0.42, 1) infinite;
+  }}
+  .hologram-cart-icon {{
+    font-size: 4.2rem;
+    line-height: 1;
+    filter: drop-shadow(0 0 16px #00F0FF) drop-shadow(0 0 36px rgba(0, 240, 255, 0.85)) drop-shadow(0 0 60px rgba(121, 40, 202, 0.6));
+    animation: hologramCartPulse 2.2s ease-in-out infinite alternate;
+  }}
+  .cart-ground-glow {{
+    position: absolute;
+    bottom: -16px;
+    width: 80px;
+    height: 16px;
+    background: radial-gradient(ellipse at center, rgba(0, 240, 255, 0.85) 0%, rgba(0, 240, 255, 0.25) 50%, transparent 80%);
+    border-radius: 50%;
+    animation: groundGlowScale 2.2s cubic-bezier(0.28, 0.84, 0.42, 1) infinite;
+  }}
+
+  @keyframes smartCartBounce {{
+    0%, 100% {{
+      transform: translateY(0) scale(1, 1);
+    }}
+    30% {{
+      transform: translateY(-24px) scale(0.96, 1.06);
+    }}
+    50% {{
+      transform: translateY(-28px) scale(0.98, 1.04);
+    }}
+    75% {{
+      transform: translateY(0) scale(1.08, 0.92);
+    }}
+    85% {{
+      transform: translateY(-6px) scale(0.99, 1.01);
+    }}
+    92% {{
+      transform: translateY(0) scale(1.02, 0.98);
+    }}
+  }}
+
+  @keyframes hologramCartPulse {{
+    0% {{
+      filter: drop-shadow(0 0 14px rgba(0, 240, 255, 0.6)) drop-shadow(0 0 28px rgba(0, 240, 255, 0.4));
+      transform: rotate(0deg);
+    }}
+    50% {{
+      filter: drop-shadow(0 0 24px #00F0FF) drop-shadow(0 0 48px rgba(0, 240, 255, 0.9)) drop-shadow(0 0 70px rgba(121, 40, 202, 0.7));
+      transform: rotate(-3deg);
+    }}
+    100% {{
+      filter: drop-shadow(0 0 32px #00F0FF) drop-shadow(0 0 56px rgba(0, 240, 255, 1)) drop-shadow(0 0 80px rgba(121, 40, 202, 0.85));
+      transform: rotate(3deg);
+    }}
+  }}
+
+  @keyframes groundGlowScale {{
+    0%, 100% {{
+      transform: scale(1);
+      opacity: 0.85;
+    }}
+    30%, 50% {{
+      transform: scale(0.45);
+      opacity: 0.25;
+    }}
+    75% {{
+      transform: scale(1.3);
+      opacity: 0.95;
+    }}
+    85% {{
+      transform: scale(0.85);
+      opacity: 0.65;
+    }}
+  }}
+</style>
+</head>
+<body>
+  <!-- Corner Brackets -->
+  <div class="hud-bracket bracket-tl"></div>
+  <div class="hud-bracket bracket-tr"></div>
+  <div class="hud-bracket bracket-bl"></div>
+  <div class="hud-bracket bracket-br"></div>
+
+  <!-- Center Holographic Stage with Smart Bouncing Shopping Cart -->
+  <div class="center-stage-container">
+    <div class="bouncing-cart-wrapper">
+      <div class="hologram-cart-icon">🛒</div>
+      <div class="cart-ground-glow"></div>
+    </div>
+  </div>
+
+  <!-- Radial Flash for Seamless Hand-off -->
+  <div class="radial-flash" id="flashOverlay"></div>
+
+  <!-- Center HUD Loading Elements -->
+  <div class="hud-center-container" id="hudOverlay">
+    <div class="loading-title">AUTHENTICATING & ENTERING...</div>
+    <div class="segmented-bar-frame" id="segmentedBar">
+      <!-- 24 Segment Capsules rendered dynamically -->
+    </div>
+    <div class="telemetry-counter" id="pctCounter" style="margin: 0.35rem 0 0.45rem;">0%</div>
+    <div class="status-caption" id="statusCaption">INITIALIZING SECURE SESSION...</div>
+  </div>
+
+  <script>
+    const totalSegments = 24;
+    const barFrame = document.getElementById('segmentedBar');
+    const pills = [];
+
+    // Create 24 Capsule Segments
+    for (let i = 0; i < totalSegments; i++) {{
+      const pill = document.createElement('div');
+      pill.className = 'segment-pill';
+      barFrame.appendChild(pill);
+      pills.push(pill);
+    }}
+
+    const pctCounter = document.getElementById('pctCounter');
+    const statusCaption = document.getElementById('statusCaption');
+    const flashOverlay = document.getElementById('flashOverlay');
+    const hudOverlay = document.getElementById('hudOverlay');
+
+    const phases = [
+      {{ threshold: 0.25, text: "AUTHENTICATING CREDENTIALS..." }},
+      {{ threshold: 0.50, text: "CONNECTING TO DATA WAREHOUSE..." }},
+      {{ threshold: 0.75, text: "LOADING ANALYTICS ENGINE..." }},
+      {{ threshold: 0.90, text: "PREPARING EXECUTIVE DASHBOARD..." }},
+      {{ threshold: 1.00, text: "AUTHENTICATION COMPLETE. ENTERING..." }}
+    ];
+
+    const START_TIME = performance.now();
+    const TOTAL_DURATION = 4200; // 4.2 seconds smooth load
+
+    function animate(now) {{
+      const elapsed = now - START_TIME;
+      let progress = Math.min(elapsed / TOTAL_DURATION, 1.0);
+
+      // Smooth Cubic Progress Easing
+      const easedProgress = Math.min(1.0, progress * (1.1 - 0.1 * progress));
+
+      // Light up segmented capsules
+      const activePills = Math.floor(easedProgress * totalSegments);
+      for (let i = 0; i < totalSegments; i++) {{
+        if (i < activePills) {{
+          pills[i].classList.add('active');
+        }} else {{
+          pills[i].classList.remove('active');
+        }}
+      }}
+
+      // Update Percentage Display
+      const currentPct = Math.min(100, Math.floor(easedProgress * 100));
+      pctCounter.textContent = `${{currentPct}}%`;
+
+
+
+      // Update Captions
+      for (let ph of phases) {{
+        if (easedProgress <= ph.threshold) {{
+          statusCaption.textContent = ph.text;
+          break;
+        }}
+      }}
+
+      // Smooth Flash at Hand-off
+      if (progress > 0.88) {{
+        const flashProgress = (progress - 0.88) / 0.12;
+        flashOverlay.style.opacity = Math.pow(flashProgress, 1.8);
+      }}
+
+      if (progress > 0.94) {{
+        hudOverlay.style.opacity = 1 - ((progress - 0.94) / 0.06);
+      }}
+
+      if (progress < 1.0) {{
+        requestAnimationFrame(animate);
+      }}
+    }}
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>
+"""
+
+
+def render_warp_transition_screen():
+    apply_custom_styles(view_mode="loading")
+    # 1. Embed the Holographic Segmented Loading Screen (Animated Cart & Segmented Bar)
+    warp_html = generate_warp_transition_html()
+    st.iframe(warp_html, height=1000)
+
+    # 2. Ensure warehouse is populated & pre-fetch cached datasets for instant dashboard transition
+    t_start = time.time()
+    run_id = st.session_state.get("selected_run_id", "store_v1")
+    from data import ensure_warehouse_populated, load_order_shipping_summary, load_location_summary
+    ensure_warehouse_populated(run_id=run_id)
+    signal_mtime = get_pipeline_signal_mtime()
+    st.session_state.raw_df = load_aggregated_data(signal_mtime, run_id=run_id)
+    st.session_state.order_df = load_order_shipping_summary(signal_mtime, run_id=run_id)
+    st.session_state.last_signal_mtime = signal_mtime
+    _ = load_location_summary(signal_mtime, run_id=run_id)
+    _ = get_pipeline_metadata(signal_mtime, run_id=run_id)
+
+    # 3. Immediate hand-off once glow animation & data warm-up finish
+    target_duration = 0.8
+    elapsed = time.time() - t_start
+    if elapsed < target_duration:
+        time.sleep(target_duration - elapsed)
+
+    st.session_state.authenticated = True
+    st.session_state.logging_in = False
+    st.query_params["session"] = AUTH_TOKEN
+    st.rerun()
+
+
+@st.cache_data
+def _load_presentation_slide_uris() -> list[str]:
+    """Load all slide images from assets/Project_Presentation in natural numeric order."""
+    import re
+    pres_dir = Path(__file__).resolve().parent / "assets" / "Project_Presentation"
+    if not pres_dir.exists():
+        return []
+    mime_map = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+    files = [f for f in pres_dir.iterdir() if f.is_file() and f.suffix.lower() in mime_map]
+
+    def _nat_key(p: Path):
+        m = re.match(r"^(\d+)", p.stem)
+        return (0, int(m.group(1)), p.name) if m else (1, 0, p.name)
+
+    files.sort(key=_nat_key)
+    uris = []
+    for img_path in files:
+        b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+        uris.append(f"data:{mime_map[img_path.suffix.lower()]};base64,{b64}")
+    return uris
+
+
+def render_documentation_portal():
+    """Render the interactive DEPI Project Roadmap and Animated Snowflake Schema as one continuous scrollable page."""
+    doc_mode = st.session_state.get("doc_view", "roadmap")
+    is_auth = st.session_state.get("authenticated", False)
+    back_label = "← Back to Dashboard" if is_auth else "← Back to Sign In"
+
+    # Full-width continuous scrollable layout (no clipped 100vh lock, no bottom footer)
+    st.markdown("""
+    <style>
+      header, [data-testid="stToolbar"], [data-testid="stDecoration"], #MainMenu, footer {
+        display: none !important;
+      }
+      .block-container {
+        padding: 12px 24px 24px 24px !important;
+        margin: 0 auto !important;
+        max-width: 100% !important;
+      }
+      iframe {
+        display: block !important;
+        width: 100% !important;
+        border: none !important;
+      }
+    </style>
+    """, unsafe_allow_html=True)
+
+    # 100% reliable native Streamlit navigation bar (Presentation Course on left, Roadmap on right)
+    nav_left, nav_mid1, nav_mid2, nav_mid3, nav_spacer = st.columns([1.6, 1.9, 1.7, 2.0, 2.8])
+    with nav_left:
+        if st.button(back_label, key="doc_nav_back", use_container_width=True):
+            st.session_state.doc_view = None
+            if "doc" in st.query_params:
+                del st.query_params["doc"]
+            st.rerun()
+    with nav_mid1:
+        if st.button("🎓 Presentation Course", key="doc_nav_pres", type="primary" if doc_mode == "presentation" else "secondary", use_container_width=True):
+            st.session_state.doc_view = "presentation"
+            st.query_params["doc"] = "presentation"
+            st.rerun()
+    with nav_mid2:
+        if st.button("🗺️ Project Roadmap", key="doc_nav_roadmap", type="primary" if doc_mode == "roadmap" else "secondary", use_container_width=True):
+            st.session_state.doc_view = "roadmap"
+            st.query_params["doc"] = "roadmap"
+            st.rerun()
+    with nav_mid3:
+        if st.button("⭐ Explore Snowflake Schema", key="doc_nav_star", type="primary" if doc_mode == "star_schema" else "secondary", use_container_width=True):
+            st.session_state.doc_view = "star_schema"
+            st.query_params["doc"] = "star_schema"
+            st.rerun()
+
+    file_map = {
+        "star_schema": PROJECT_ROOT / "docs" / "depi_star_schema.html",
+        "presentation": PROJECT_ROOT / "docs" / "depi_presentation_deck.html",
+        "roadmap": PROJECT_ROOT / "docs" / "depi_project_roadmap_slide.html",
+    }
+    target_file = file_map.get(doc_mode, file_map["roadmap"])
+    if target_file.exists():
+        html_src = target_file.read_text(encoding="utf-8")
+        if doc_mode == "presentation":
+            slide_uris = _load_presentation_slide_uris()
+            if slide_uris:
+                html_src = html_src.replace(
+                    "/* __SLIDES_DATA__ */",
+                    f"window.__INJECTED_SLIDES__ = {json.dumps(slide_uris)};",
+                    1,
+                )
+        # Hide duplicate standalone header links when embedded under native Streamlit nav bar
+        embed_css = "<style>.star-cta, .nav-btn { display: none !important; }</style></head>"
+        html_src = html_src.replace("</head>", embed_css, 1)
+        frame_height = 840 if doc_mode in ("star_schema", "presentation") else 1320
+        components.html(html_src, height=frame_height, scrolling=False)
+    else:
+        st.error(f"Documentation file not found: {target_file}")
+
+

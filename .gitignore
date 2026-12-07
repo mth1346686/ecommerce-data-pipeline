@@ -12,19 +12,8 @@ airflow/config/
 airflow/logs/
 .pytest_cache/
 
-# Local Airflow state
+# Local Airflow state & backups
 airflow/local.env
-
-$ignoreRules = @(
-    "backups/"
-    ".env"
-    "airflow/local.env"
-    "airflow/config/"
-    "airflow/logs/"
-)
-
-foreach ($rule in $ignoreRules) {
-    if (!(Select-String -Path .gitignore -Pattern $rule -SimpleMatch -Quiet)) {
-        Add-Content -Path .gitignore -Value $rule
-    }
-}
+backups/
+.streamlit/secrets.toml
+data/.pipeline_signal.json

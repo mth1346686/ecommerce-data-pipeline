@@ -3,4 +3,9 @@ beautifulsoup4
 pandas
 psycopg[binary]
 python-dotenv
-playwright
+openpyxl
+reportlab
+streamlit>=1.37.0
+plotly>=5.20.0
+sqlalchemy>=2.0.0
+Pillow

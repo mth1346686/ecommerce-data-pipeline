@@ -103,10 +103,10 @@ services:
     command: [airflow, dag-processor]
     healthcheck:
       test: [CMD-SHELL, 'airflow jobs check --job-type DagProcessorJob --hostname "$$HOSTNAME"']
-      interval: 20s
-      timeout: 15s
+      interval: 30s
+      timeout: 30s
       retries: 15
-      start_period: 40s
+      start_period: 60s
     restart: unless-stopped
 
 volumes:

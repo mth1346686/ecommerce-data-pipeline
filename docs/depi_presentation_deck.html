@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TEAM 5 | Project Defense — Presentation Course</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap');
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: #021229;
+      color: #F8FAFC;
+      user-select: none;
+    }
+
+    .course-shell { display: flex; width: 100vw; height: 100vh; }
+
+    /* PowerPoint-Style Collapsible Thumbnail Sidebar */
+    .sidebar {
+      width: 72px;
+      flex-shrink: 0;
+      background: linear-gradient(180deg, #031B3A 0%, #06254E 100%);
+      border-right: 1px solid rgba(0, 168, 232, 0.25);
+      display: flex;
+      flex-direction: column;
+      padding: 12px 10px;
+      color: #E2E8F0;
+      transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+      overflow: hidden;
+      z-index: 20;
+    }
+    .sidebar.expanded { width: 220px; padding: 12px; }
+
+    .sb-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding-bottom: 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.10); margin-bottom: 8px;
+    }
+    .sb-toggle {
+      width: 44px; height: 34px; border-radius: 9px;
+      border: 1px solid rgba(0, 168, 232, 0.45); background: rgba(0, 168, 232, 0.14);
+      color: #FFFFFF; font-size: 16px; font-weight: 800; cursor: pointer; flex-shrink: 0;
+      transition: all 0.2s ease;
+    }
+    .sb-toggle:hover { background: #00A8E8; color: #031B3A; }
+    .sb-head-text { display: none; overflow: hidden; white-space: nowrap; }
+    .sidebar.expanded .sb-head-text { display: block; }
+    .sb-tag { font-size: 10px; font-weight: 800; letter-spacing: 0.1em; color: #38BDF8; text-transform: uppercase; }
+    .sb-title { font-size: 13.5px; font-weight: 800; color: #FFFFFF; }
+
+    .progress-wrap { background: rgba(255,255,255,0.10); height: 5px; border-radius: 99px; overflow: hidden; margin-bottom: 10px; flex-shrink: 0; }
+    .progress-fill { height: 100%; background: linear-gradient(90deg, #00A8E8, #38BDF8, #A855F7); width: 4%; transition: width 0.3s ease; }
+
+    .sb-list { list-style: none; display: flex; flex-direction: column; gap: 8px; flex: 1; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(56,189,248,0.35) transparent; padding-right: 2px; }
+    .sb-list::-webkit-scrollbar { width: 4px; }
+    .sb-list::-webkit-scrollbar-thumb { background: rgba(56,189,248,0.35); border-radius: 99px; }
+
+    .sb-item {
+      position: relative;
+      display: flex; align-items: center; justify-content: center;
+      padding: 4px;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: all 0.22s ease;
+      border: 2px solid transparent;
+      background: rgba(255, 255, 255, 0.03);
+    }
+    .sidebar.expanded .sb-item {
+      padding: 5px;
+      display: block;
+    }
+    .sb-item:hover {
+      background: rgba(56, 189, 248, 0.14);
+      border-color: rgba(56, 189, 248, 0.45);
+      transform: translateY(-1px);
+    }
+    .sb-item.active {
+      background: linear-gradient(135deg, rgba(0, 168, 232, 0.25), rgba(168, 85, 247, 0.18));
+      border-color: #00A8E8;
+      box-shadow: 0 0 16px rgba(0, 168, 232, 0.40);
+    }
+
+    .sb-num {
+      width: 30px; height: 30px; border-radius: 8px; background: rgba(255,255,255,0.08);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 800; color: #CBD5E1; flex-shrink: 0;
+    }
+    .sb-item.active .sb-num { background: #00A8E8; color: #031B3A; box-shadow: 0 0 10px rgba(0,168,232,0.6); }
+
+    /* Thumbnail preview inside expanded sidebar (PowerPoint Slide Sorter style) */
+    .sb-thumb-wrap {
+      display: none;
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      border-radius: 7px;
+      overflow: hidden;
+      background: #021229;
+    }
+    .sidebar.expanded .sb-thumb-wrap { display: block; }
+    .sidebar.expanded .sb-num-collapsed { display: none; }
+
+    .sb-thumb {
+      width: 100%; height: 100%;
+      object-fit: cover;
+      display: block;
+      transition: transform 0.25s ease;
+    }
+    .sb-item:hover .sb-thumb { transform: scale(1.03); }
+
+    .sb-thumb-badge {
+      position: absolute;
+      bottom: 5px; left: 6px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(2, 18, 41, 0.85);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      color: #E2E8F0;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      font-weight: 800;
+      backdrop-filter: blur(4px);
+    }
+    .sb-item.active .sb-thumb-badge {
+      background: #00A8E8;
+      color: #021229;
+      border-color: #FFFFFF;
+    }
+
+    /* Main Stage */
+    .stage-wrap {
+      flex: 1; display: flex; flex-direction: column; height: 100vh;
+      background: radial-gradient(circle at 15% 15%, rgba(0, 168, 232, 0.14) 0%, transparent 45%), #02152E;
+      position: relative; overflow: hidden;
+      perspective: 1400px;
+    }
+    .stage-wrap.pseudo-fs {
+      position: fixed; inset: 0; z-index: 99999; width: 100vw; height: 100vh;
+      background: #000814;
+    }
+
+    .slide-viewport {
+      flex: 1; position: relative; overflow: hidden; display: flex;
+      align-items: center; justify-content: center; padding: 12px 18px; cursor: grab;
+    }
+    .slide-viewport:active { cursor: grabbing; }
+
+    /* Zero empty space in Fullscreen */
+    .stage-wrap.pseudo-fs .slide-viewport {
+      padding: 0 !important;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    .edge-zone {
+      position: absolute; top: 0; bottom: 0; width: 64px; z-index: 15;
+      display: flex; align-items: center; justify-content: center; cursor: pointer;
+      opacity: 0; transition: opacity 0.25s ease;
+    }
+    .edge-zone.left { left: 0; background: linear-gradient(90deg, rgba(0, 168, 232, 0.22), transparent); }
+    .edge-zone.right { right: 0; background: linear-gradient(270deg, rgba(0, 168, 232, 0.22), transparent); }
+    .edge-zone:hover { opacity: 1; }
+    .edge-arrow {
+      width: 42px; height: 42px; border-radius: 50%; background: rgba(3, 27, 58, 0.90);
+      border: 1.5px solid rgba(0, 168, 232, 0.65); color: #00A8E8; font-size: 22px; font-weight: 800;
+      display: flex; align-items: center; justify-content: center; box-shadow: 0 0 20px rgba(0, 168, 232, 0.5);
+    }
+
+    .slide-frame {
+      position: relative; width: 100%; height: 100%;
+      display: flex; align-items: center; justify-content: center;
+      transform-style: preserve-3d;
+      transition: transform 0.18s ease-out;
+      overflow: hidden;
+    }
+    .stage-wrap.pseudo-fs .slide-frame {
+      width: 100vw;
+      height: 100vh;
+    }
+
+    .slide-img {
+      max-width: 100%; max-height: 100%; width: auto; height: auto;
+      object-fit: contain; border-radius: 12px;
+      box-shadow: 0 20px 54px rgba(0, 0, 0, 0.58), 0 0 28px rgba(0, 168, 232, 0.24);
+      border: 1.5px solid rgba(0, 168, 232, 0.50);
+      animation: slideEnter3D 0.42s cubic-bezier(0.22, 1, 0.36, 1) both,
+                 livingFloat 9s ease-in-out 0.42s infinite;
+      pointer-events: none;
+      will-change: transform, opacity;
+    }
+
+    /* Fullscreen image fills 100% edge-to-edge with zero blank margins */
+    .stage-wrap.pseudo-fs .slide-img {
+      width: 100%;
+      height: 100%;
+      max-width: none;
+      max-height: none;
+      object-fit: fill;
+      border-radius: 0;
+      border: none;
+      box-shadow: none;
+      animation: slideEnter3D 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+
+    @keyframes slideEnter3D {
+      0% {
+        opacity: 0;
+        transform: translateX(30px) scale(0.97);
+      }
+      100% {
+        opacity: 1;
+        transform: translateX(0) scale(1);
+      }
+    }
+
+    @keyframes livingFloat {
+      0%, 100% { transform: scale(1); }
+      50%      { transform: scale(1.01); }
+    }
+
+    .home-float-btn {
+      display: none; position: absolute; bottom: 72px; right: 24px; z-index: 25;
+      padding: 11px 22px; border-radius: 12px; border: 1.5px solid rgba(0, 229, 255, 0.6);
+      background: linear-gradient(135deg, #00A8E8, #0077C8); color: #FFFFFF;
+      font-size: 14px; font-weight: 800; cursor: pointer;
+      box-shadow: 0 10px 28px rgba(0, 119, 200, 0.48);
+    }
+
+    .end-modal-overlay {
+      display: none; position: absolute; inset: 0; z-index: 9999;
+      background: rgba(2, 18, 41, 0.82); backdrop-filter: blur(8px);
+      align-items: center; justify-content: center; padding: 24px;
+    }
+    .end-modal-overlay.open { display: flex; }
+    .end-modal-card {
+      width: 100%; max-width: 480px; background: #0B1F3F;
+      border: 1.5px solid rgba(0, 168, 232, 0.50); border-radius: 20px;
+      padding: 28px 30px; color: #F8FAFC; text-align: center;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    }
+    .end-modal-card h3 { font-size: 22px; font-weight: 800; color: #38BDF8; margin-bottom: 10px; }
+    .end-modal-card p { font-size: 14.5px; color: #CBD5E1; line-height: 1.55; margin-bottom: 22px; }
+    .end-modal-actions { display: flex; gap: 12px; justify-content: center; }
+
+    .controls-bar {
+      height: 50px; background: rgba(3, 25, 54, 0.96);
+      border-top: 1px solid rgba(0, 168, 232, 0.24);
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 24px; color: #E2E8F0; flex-shrink: 0;
+      transition: opacity 0.28s ease, transform 0.28s ease;
+    }
+
+    /* In Fullscreen, float the controls bar as a sleek bottom glass pill so it takes 0px height */
+    .stage-wrap.pseudo-fs .controls-bar {
+      position: fixed;
+      bottom: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(860px, 94vw);
+      height: 46px;
+      border-radius: 14px;
+      border: 1px solid rgba(56, 189, 248, 0.38);
+      background: rgba(3, 22, 48, 0.78);
+      backdrop-filter: blur(10px);
+      z-index: 30;
+      opacity: 0.28;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+    .stage-wrap.pseudo-fs .controls-bar:hover {
+      opacity: 1;
+    }
+
+    .ctrl-btn {
+      padding: 7px 15px; border-radius: 9px; border: 1px solid rgba(56, 189, 248, 0.45);
+      background: rgba(0, 168, 232, 0.14); color: #FFFFFF; font-size: 12.5px; font-weight: 700;
+      cursor: pointer; transition: all 0.2s ease;
+    }
+    .ctrl-btn:hover:not(:disabled) { background: #00A8E8; color: #031B3A; }
+    .ctrl-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+    .slide-counter { font-family: 'JetBrains Mono', monospace; font-size: 12.5px; font-weight: 700; color: #38BDF8; }
+    .hint-text { font-size: 11.5px; color: #94A3B8; }
+
+    /* Mobile & Tablet Responsiveness */
+    @media (max-width: 768px) {
+      .sidebar { width: 46px; padding: 8px 5px; }
+      .sidebar.expanded {
+        position: fixed; left: 0; top: 0; bottom: 0; width: 200px;
+        z-index: 60; box-shadow: 8px 0 32px rgba(0, 0, 0, 0.72);
+      }
+      .sb-toggle { width: 34px; height: 30px; font-size: 14px; }
+      .slide-viewport { padding: 8px; }
+      .hint-text { display: none; }
+      .controls-bar { padding: 0 10px; height: 52px; gap: 6px; }
+      .ctrl-btn { padding: 6px 10px; font-size: 11.5px; }
+      .slide-counter { font-size: 11px; }
+      .edge-zone { width: 38px; }
+      .edge-arrow { width: 32px; height: 32px; font-size: 18px; }
+    }
+
+    @media (max-width: 768px) and (orientation: portrait) {
+      .stage-wrap.pseudo-fs .slide-img { object-fit: contain; }
+    }
+  </style>
+</head>
+<body>
+  <div class="course-shell">
+    <aside class="sidebar expanded" id="sidebar">
+      <div class="sb-top">
+        <div class="sb-head-text">
+          <div class="sb-tag">TEAM 5 · DEFENSE</div>
+          <div class="sb-title">Slides Preview</div>
+        </div>
+        <button class="sb-toggle" onclick="toggleSidebar()" title="Expand / Collapse Slide Thumbnails">☰</button>
+      </div>
+      <div class="progress-wrap"><div class="progress-fill" id="progressFill"></div></div>
+      <ul class="sb-list" id="sidebarList"></ul>
+    </aside>
+
+    <!-- Normal view by default; Fullscreen activates on button click -->
+    <main class="stage-wrap" id="stageWrap">
+      <div class="slide-viewport" id="slideViewport">
+        <div class="edge-zone left" onclick="goSlide(current - 1)" title="Previous Slide"><div class="edge-arrow">‹</div></div>
+        <div class="edge-zone right" onclick="tryAdvance()" title="Next Slide"><div class="edge-arrow">›</div></div>
+
+        <div class="slide-frame" id="slideFrame">
+          <img id="slideImg" class="slide-img" alt="Presentation Slide" />
+          <button id="homeFloatBtn" class="home-float-btn" onclick="returnToSignIn()">🏠 Return to Sign In / Home</button>
+        </div>
+      </div>
+
+      <div class="end-modal-overlay" id="endModal">
+        <div class="end-modal-card">
+          <h3>🎓 End of Presentation</h3>
+          <p id="endModalMsg">You have reached the final slide of the presentation. Would you like to return to the main Sign In / Home screen?</p>
+          <div class="end-modal-actions">
+            <button class="ctrl-btn" onclick="closeEndModal()">Stay on Last Slide</button>
+            <button class="ctrl-btn" style="background:linear-gradient(135deg,#00A8E8,#0077C8);border:none;" onclick="returnToSignIn()">🏠 Return to Sign In / Home</button>
+          </div>
+        </div>
+      </div>
+
+      <footer class="controls-bar">
+        <button class="ctrl-btn" id="prevBtn" onclick="goSlide(current - 1)">← Previous</button>
+        <span class="hint-text">Drag / swipe or click edge to navigate</span>
+        <div style="display:flex; align-items:center; gap:10px;">
+          <button class="ctrl-btn" id="fsBtn" onclick="toggleFullscreen()">⛶ Fullscreen</button>
+          <div class="slide-counter" id="slideCounter">Slide 1 / 27</div>
+          <button class="ctrl-btn" id="nextBtn" onclick="tryAdvance()">Next →</button>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    /* __SLIDES_DATA__ */
+    const SLIDES_SRC = window.__INJECTED_SLIDES__ || Array.from({ length: 27 }, (_, i) => `../src/dashboard/assets/Project_Presentation/${i + 1}.png`);
+    const THUMBS_SRC = window.__INJECTED_THUMBS__ || SLIDES_SRC;
+
+    const sbList = document.getElementById('sidebarList');
+    const sidebar = document.getElementById('sidebar');
+    const stageWrap = document.getElementById('stageWrap');
+    const viewport = document.getElementById('slideViewport');
+    const slideFrame = document.getElementById('slideFrame');
+    const slideImg = document.getElementById('slideImg');
+    const homeFloatBtn = document.getElementById('homeFloatBtn');
+    const prevBtn = document.getElementById('prevBtn');
+    const nextBtn = document.getElementById('nextBtn');
+    const fsBtn = document.getElementById('fsBtn');
+    const counter = document.getElementById('slideCounter');
+    const progress = document.getElementById('progressFill');
+    let current = 0;
+
+    // Build PowerPoint-style lightweight thumbnail list in sidebar
+    THUMBS_SRC.forEach((src, idx) => {
+      const li = document.createElement('li');
+      li.className = 'sb-item' + (idx === 0 ? ' active' : '');
+      li.title = `Slide ${idx + 1}`;
+      li.innerHTML = `
+        <span class="sb-num sb-num-collapsed">${idx + 1}</span>
+        <div class="sb-thumb-wrap">
+          <img class="sb-thumb" src="${src}" loading="lazy" alt="Slide ${idx + 1}" />
+          <span class="sb-thumb-badge">${idx + 1}</span>
+        </div>`;
+      li.onclick = () => goSlide(idx);
+      sbList.appendChild(li);
+    });
+
+    function setParentIframeFullscreen(isFs) {
+      let win = window;
+      for (let i = 0; i < 3; i++) {
+        try {
+          const fe = win.frameElement;
+          if (fe) {
+            if (isFs) {
+              fe.style.setProperty('position', 'fixed', 'important');
+              fe.style.setProperty('inset', '0', 'important');
+              fe.style.setProperty('width', '100vw', 'important');
+              fe.style.setProperty('height', '100vh', 'important');
+              fe.style.setProperty('z-index', '999999', 'important');
+            } else {
+              fe.style.removeProperty('position');
+              fe.style.removeProperty('inset');
+              fe.style.setProperty('width', '100%', 'important');
+              fe.style.removeProperty('height');
+              fe.style.removeProperty('z-index');
+            }
+          }
+          if (!win.parent || win.parent === win) break;
+          win = win.parent;
+        } catch (e) { break; }
+      }
+    }
+
+    function toggleSidebar() { sidebar.classList.toggle('expanded'); }
+
+    function goSlide(idx) {
+      if (idx < 0 || idx >= SLIDES_SRC.length) return;
+      sbList.children[current].classList.remove('active');
+      current = idx;
+      sbList.children[current].classList.add('active');
+      sbList.children[current].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+
+      slideImg.style.animation = 'none';
+      void slideImg.offsetWidth;
+      slideImg.style.animation = '';
+      slideImg.src = SLIDES_SRC[current];
+
+      counter.textContent = `Slide ${current + 1} / ${SLIDES_SRC.length}`;
+      progress.style.width = `${((current + 1) / SLIDES_SRC.length) * 100}%`;
+      prevBtn.disabled = current === 0;
+      nextBtn.textContent = current === SLIDES_SRC.length - 1 ? 'Finish →' : 'Next →';
+      homeFloatBtn.style.display = current === SLIDES_SRC.length - 1 ? 'inline-block' : 'none';
+    }
+
+    function tryAdvance() {
+      if (current >= SLIDES_SRC.length - 1) document.getElementById('endModal').classList.add('open');
+      else goSlide(current + 1);
+    }
+
+    function closeEndModal() { document.getElementById('endModal').classList.remove('open'); }
+
+    function findBackButtonInAncestors() {
+      let win = window;
+      for (let i = 0; i < 4; i++) {
+        try {
+          const doc = win.document;
+          const exact = doc.querySelector('.st-key-doc_nav_back button');
+          if (exact) return exact;
+          const btns = Array.from(doc.querySelectorAll('button'));
+          const byText = btns.find(b => {
+            const t = (b.innerText || b.textContent || '').trim();
+            return t.includes('Back to Sign In') || t.includes('Back to Dashboard');
+          });
+          if (byText) return byText;
+        } catch (e) {}
+        if (!win.parent || win.parent === win) break;
+        win = win.parent;
+      }
+      return null;
+    }
+
+    function returnToSignIn() {
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      setParentIframeFullscreen(false);
+      const backBtn = findBackButtonInAncestors();
+      if (backBtn) {
+        backBtn.click();
+        return;
+      }
+      try { window.top.location.href = '?doc=close'; } catch (e) {}
+    }
+
+    function focusStage() {
+      if (document.activeElement && document.activeElement !== document.body) {
+        try { document.activeElement.blur(); } catch (e) {}
+      }
+      stageWrap.setAttribute('tabindex', '-1');
+      try { stageWrap.focus({ preventScroll: true }); } catch (e) {}
+      try { window.focus(); } catch (e) {}
+    }
+
+    function enterFullscreenMode() {
+      stageWrap.classList.add('pseudo-fs');
+      fsBtn.textContent = '✕ Exit Fullscreen';
+      setParentIframeFullscreen(true);
+      focusStage();
+    }
+
+    function exitFullscreenMode() {
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      stageWrap.classList.remove('pseudo-fs');
+      sidebar.classList.add('expanded'); // Automatically show expanded thumbnail sidebar
+      fsBtn.textContent = '⛶ Fullscreen';
+      setParentIframeFullscreen(false);
+      focusStage();
+    }
+
+    function toggleFullscreen() {
+      if (document.fullscreenElement || stageWrap.classList.contains('pseudo-fs')) {
+        exitFullscreenMode();
+      } else {
+        enterFullscreenMode();
+        if (stageWrap.requestFullscreen) {
+          stageWrap.requestFullscreen().then(() => focusStage()).catch(() => {});
+        }
+      }
+    }
+
+    document.addEventListener('fullscreenchange', () => {
+      if (document.fullscreenElement) {
+        focusStage();
+      } else if (!stageWrap.classList.contains('pseudo-fs')) {
+        sidebar.classList.add('expanded');
+        fsBtn.textContent = '⛶ Fullscreen';
+        setParentIframeFullscreen(false);
+      }
+    });
+
+    let dragStartX = null;
+    viewport.addEventListener('mousedown', (e) => {
+      if (e.target.closest('.edge-zone') || e.target.closest('button')) return;
+      dragStartX = e.clientX;
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (dragStartX === null) return;
+      const dx = e.clientX - dragStartX;
+      dragStartX = null;
+      if (dx < -60) tryAdvance();
+      else if (dx > 60) goSlide(current - 1);
+    });
+
+    let touchStartX = null;
+    viewport.addEventListener('touchstart', (e) => { touchStartX = e.touches[0].clientX; }, { passive: true });
+    viewport.addEventListener('touchend', (e) => {
+      if (touchStartX === null) return;
+      const dx = e.changedTouches[0].clientX - touchStartX;
+      touchStartX = null;
+      if (dx < -50) tryAdvance();
+      else if (dx > 50) goSlide(current - 1);
+    });
+
+    function handleKeyNavigation(e) {
+      if (e.key === 'Escape') {
+        closeEndModal();
+        if (stageWrap.classList.contains('pseudo-fs')) exitFullscreenMode();
+        return;
+      }
+      if (e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        e.stopPropagation();
+        tryAdvance();
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        e.stopPropagation();
+        goSlide(current - 1);
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyNavigation, true);
+
+    if (window.innerWidth <= 768) {
+      sidebar.classList.remove('expanded');
+    }
+    setParentIframeFullscreen(false);
+    goSlide(0);
+    focusStage();
+  </script>
+</body>
+</html>

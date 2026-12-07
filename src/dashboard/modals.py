@@ -1,0 +1,528 @@
+import base64
+from datetime import datetime
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import streamlit as st
+import streamlit.components.v1 as components
+
+from components import render_slice_table, get_plotly_theme
+from exports import generate_excel_report, generate_pdf_report, get_precached_report
+
+
+def render_export_loading_card(format_name: str, is_light: bool = False) -> str:
+    title_color = "#0369A1" if is_light else "#00F0FF"
+    subtitle = (
+        "Compiling Star Schema dimensions, formulas & dynamic charts..."
+        if format_name == "Excel"
+        else "Rendering vector charts, KPI telemetry & executive layout..."
+    )
+
+    return f"""
+    <div class="prep-export-container">
+        <div class="prep-cart-orbit">
+            <div class="prep-pulse-aura"></div>
+            <div class="prep-cart-bounce">🛒</div>
+        </div>
+        <div class="prep-status-title" style="color: {title_color};">
+            Generating Executive {format_name} Report...
+        </div>
+        <div class="prep-status-sub">
+            {subtitle}
+        </div>
+        <div class="prep-bar-track">
+            <div class="prep-bar-shimmer"></div>
+        </div>
+    </div>
+    """
+
+
+# --- Modal Dialog for Format Selection with Baseline-Aligned Action Buttons ---
+@st.dialog("📥 Executive Analytics Report Export", width="large")
+def export_report_modal(df: pd.DataFrame, is_full_slice: bool = False):
+    is_light = st.session_state.get("theme", "dark") == "light"
+
+    st.markdown("""
+    <p style='color: #64748B; font-size: 0.92rem; margin-bottom: 1.25rem; line-height: 1.5;'>
+        Select your preferred export format below. Your report is pre-compiled in the background for zero-latency download.
+    </p>
+    """, unsafe_allow_html=True)
+
+    c1, c2 = st.columns(2)
+
+    with c1:
+        st.markdown("""
+        <div class="export-card-box">
+            <div class="export-card-title">📊 Excel Dashboard (.xlsx)</div>
+            <div class="export-card-desc">Interactive multi-tab workbook with Star Schema models and native AutoFilter controls.</div>
+            <ul class="export-badge-list">
+                <li class="export-badge-item"><span class="badge-icon">⚡</span><span>4 Native Dynamic Visual Charts</span></li>
+                <li class="export-badge-item"><span class="badge-icon">☑️</span><span>AutoFilter & Slicer Controls</span></li>
+                <li class="export-badge-item"><span class="badge-icon">💎</span><span>4 Star Schema Dimension Sheets</span></li>
+            </ul>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with c2:
+        st.markdown("""
+        <div class="export-card-box">
+            <div class="export-card-title">📄 Executive Report (.pdf)</div>
+            <div class="export-card-desc">Print-ready executive summary with high-resolution vector visuals and KPI telemetry.</div>
+            <ul class="export-badge-list">
+                <li class="export-badge-item"><span class="badge-icon">📑</span><span>C-Suite Presentation Layout</span></li>
+                <li class="export-badge-item"><span class="badge-icon">📈</span><span>High-DPI Vector Chart Visuals</span></li>
+                <li class="export-badge-item"><span class="badge-icon">🛡️</span><span>Audited Star Schema Telemetry</span></li>
+            </ul>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
+
+    # Dedicated Button Row: Instant Generation & Guaranteed Direct Download
+    export_cycle = st.session_state.get('export_cycle', 0)
+    b1, b2 = st.columns(2)
+    with b1:
+        gen_excel_clicked = st.button("⚡ Generate Excel", key=f"btn_trigger_gen_excel_{export_cycle}", type="primary", width="stretch")
+    with b2:
+        gen_pdf_clicked = st.button("⚡ Generate PDF", key=f"btn_trigger_gen_pdf_{export_cycle}", type="primary", width="stretch")
+
+    feedback_slot = st.empty()
+
+    if gen_excel_clicked:
+        loading_slot = st.empty()
+        loading_slot.markdown(render_export_loading_card("Excel", is_light), unsafe_allow_html=True)
+        try:
+            # Check precached background report first (instant 0s)
+            precached = get_precached_report("excel") if is_full_slice else None
+            if precached is not None:
+                file_bytes = precached
+            else:
+                file_bytes = generate_excel_report(df)
+
+            file_name = f"sales_dashboard_excel_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.xlsx"
+            mime_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+            loading_slot.empty()
+            st.toast(f"✅ {file_name} compiled! Ready to download.", icon="🎉")
+            with feedback_slot.container():
+                st.success(f"🎉 **{file_name}** is ready ({len(file_bytes) / 1024:.1f} KB)! Click below to download:")
+                st.download_button(
+                    label="📥 Save Excel File (.xlsx)",
+                    data=file_bytes,
+                    file_name=file_name,
+                    mime=mime_type,
+                    type="primary",
+                    width="stretch",
+                    key=f"btn_dl_excel_{export_cycle}"
+                )
+        except Exception as e:
+            loading_slot.empty()
+            err_msg = str(e)[:90]
+            st.toast(f"❌ Excel export failed: {err_msg}", icon="⚠️")
+            with feedback_slot.container():
+                st.error(f"⚠️ Failed to generate Excel report: {str(e)}")
+
+    elif gen_pdf_clicked:
+        loading_slot = st.empty()
+        loading_slot.markdown(render_export_loading_card("PDF", is_light), unsafe_allow_html=True)
+        try:
+            # Check precached background report first (instant 0s)
+            precached = get_precached_report("pdf") if is_full_slice else None
+            if precached is not None:
+                file_bytes = precached
+            else:
+                file_bytes = generate_pdf_report(df)
+
+            file_name = f"ecommerce_executive_report_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.pdf"
+            mime_type = "application/pdf"
+
+            loading_slot.empty()
+            st.toast(f"✅ {file_name} compiled! Ready to download.", icon="🎉")
+            with feedback_slot.container():
+                st.success(f"🎉 **{file_name}** is ready ({len(file_bytes) / 1024:.1f} KB)! Click below to download:")
+                st.download_button(
+                    label="📥 Save PDF File (.pdf)",
+                    data=file_bytes,
+                    file_name=file_name,
+                    mime=mime_type,
+                    type="primary",
+                    width="stretch",
+                    key=f"btn_dl_pdf_{export_cycle}"
+                )
+        except Exception as e:
+            loading_slot.empty()
+            err_msg = str(e)[:90]
+            st.toast(f"❌ PDF export failed: {err_msg}", icon="⚠️")
+            with feedback_slot.container():
+                st.error(f"⚠️ Failed to generate PDF report: {str(e)}")
+
+
+# --- Modal Dialog for Logout Confirmation ---
+@st.dialog("⚠️ Confirm Sign Out")
+def confirm_logout_dialog():
+    st.markdown("""
+    <p style='color: #64748B; font-size: 0.95rem; margin-bottom: 1.2rem; line-height: 1.5;'>
+        Are you sure you want to end your executive session and log out of the E-commerce Analytics Portal?
+    </p>
+    """, unsafe_allow_html=True)
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("Cancel", width="stretch", key="btn_cancel_logout"):
+            st.rerun()
+    with c2:
+        if st.button("Confirm Logout", width="stretch", type="primary", key="btn_confirm_logout"):
+            st.session_state.authenticated = False
+            st.session_state.logging_in = False
+            st.session_state.just_logged_out = True
+            st.session_state.doc_view = None
+            st.session_state.raw_df = None
+            st.session_state.order_df = None
+            st.query_params.clear()
+            st.rerun()
+
+
+
+
+# --- Deep-Dive Modal Architecture (Split Panes) ---
+@st.dialog("🔍 Deep-Dive Analytics Inspection", width="large")
+def chart_deep_dive_modal(chart_id: str, df: pd.DataFrame):
+    is_light = st.session_state.get("theme", "dark") == "light"
+    if is_light:
+        st.markdown("""
+        <style>
+        /* Scoped Deep Dive Modal Styling for Light Theme */
+        div[data-testid="stDialog"] > div,
+        div[data-testid="stDialog"] [role="dialog"],
+        div[data-testid="stDialog"] [role="dialog"] > div,
+        div[role="dialog"] {
+            background-color: #FFFFFF !important;
+            background: #FFFFFF !important;
+            color: #0F172A !important;
+            border: 1px solid #CBD5E1 !important;
+            border-radius: 16px !important;
+            box-shadow: 0 25px 50px -12px rgba(15, 23, 42, 0.25) !important;
+        }
+        div[data-testid="stDialog"] h2,
+        div[data-testid="stDialog"] [role="dialog"] h2,
+        div[data-testid="stDialog"] [role="dialog"] > div:first-child,
+        div[data-testid="stDialog"] [role="dialog"] header {
+            color: #0F172A !important;
+            -webkit-text-fill-color: #0F172A !important;
+            font-family: 'Orbitron', sans-serif !important;
+            font-weight: 800 !important;
+        }
+        div[data-testid="stDialog"] button[aria-label="Close"],
+        div[data-testid="stDialog"] button[aria-label="Close"] svg,
+        div[data-testid="stDialog"] button[aria-label="Close"] svg path {
+            color: #0F172A !important;
+            stroke: #0F172A !important;
+            fill: none !important;
+        }
+        div[data-testid="stDialog"] button[aria-label="Close"]:hover {
+            background-color: #F1F5F9 !important;
+            border-radius: 6px !important;
+        }
+        div[data-testid="stDialog"] [role="dialog"] p,
+        div[data-testid="stDialog"] [role="dialog"] span,
+        div[data-testid="stDialog"] [role="dialog"] label,
+        div[data-testid="stDialog"] [role="dialog"] div {
+            color: #0F172A !important;
+        }
+        div[data-testid="stDialog"] [data-testid="stRadio"] label,
+        div[data-testid="stDialog"] [data-testid="stRadio"] label p,
+        div[data-testid="stDialog"] [data-testid="stRadio"] label span {
+            color: #0F172A !important;
+            -webkit-text-fill-color: #0F172A !important;
+            font-weight: 700 !important;
+        }
+        div[data-testid="stDialog"] [data-testid="stRadio"] div[role="radiogroup"] > label > div:first-child {
+            border-color: #94A3B8 !important;
+            background-color: #FFFFFF !important;
+        }
+        div[data-testid="stDialog"] [data-testid="stRadio"] div[role="radiogroup"] > label[data-checked="true"] > div:first-child {
+            border-color: #0284C7 !important;
+            background-color: #0284C7 !important;
+        }
+        div[data-testid="stDialog"] [data-testid="stMultiSelect"] > div,
+        div[data-testid="stDialog"] [data-testid="stMultiSelectTagsContainer"] {
+            background-color: #FFFFFF !important;
+            border: 1px solid #CBD5E1 !important;
+            border-radius: 8px !important;
+        }
+        div[data-testid="stDialog"] [data-tag],
+        div[data-testid="stDialog"] span[data-tag] {
+            background-color: #F1F5F9 !important;
+            border: 1px solid #CBD5E1 !important;
+            color: #0F172A !important;
+            font-weight: 700 !important;
+        }
+        div[data-testid="stDialog"] [data-tag] span {
+            color: #0F172A !important;
+            -webkit-text-fill-color: #0F172A !important;
+            font-weight: 700 !important;
+        }
+        div[data-testid="stDialog"] .stDownloadButton button {
+            background: linear-gradient(135deg, #0284C7 0%, #0369A1 100%) !important;
+            background-color: #0284C7 !important;
+            color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
+            border: none !important;
+            border-radius: 8px !important;
+            font-weight: 700 !important;
+            box-shadow: 0 4px 12px rgba(2, 132, 199, 0.25) !important;
+        }
+        div[data-testid="stDialog"] .stDownloadButton button:hover {
+            background: linear-gradient(135deg, #0369A1 0%, #075985 100%) !important;
+        }
+        div[data-testid="stDialog"] .stDownloadButton button p,
+        div[data-testid="stDialog"] .stDownloadButton button span {
+            color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
+        }
+        /* Ensure Plotly Text is Dark and Bold in Light Mode */
+        div[data-testid="stDialog"] .js-plotly-plot .xtick text,
+        div[data-testid="stDialog"] .js-plotly-plot .ytick text,
+        div[data-testid="stDialog"] .js-plotly-plot .y2tick text,
+        div[data-testid="stDialog"] .js-plotly-plot .legendtext,
+        div[data-testid="stDialog"] .js-plotly-plot .g-xtitle text,
+        div[data-testid="stDialog"] .js-plotly-plot .g-ytitle text,
+        div[data-testid="stDialog"] .js-plotly-plot .g-y2title text {
+            fill: #0F172A !important;
+            color: #0F172A !important;
+            font-weight: 700 !important;
+        }
+        </style>
+        """, unsafe_allow_html=True)
+
+    pt = get_plotly_theme()
+    axis_font_color = "#0F172A" if is_light else "#FFFFFF"
+    axis_tick_font = dict(family="Inter", size=11, color=axis_font_color, weight="bold")
+    legend_font = dict(family="Inter", size=11, color=axis_font_color, weight="bold")
+
+    left_pane, right_pane = st.columns([3, 7])
+
+    controls_title_color = "#0F172A" if is_light else "#00F0FF"
+    snapshot_color = "#0F172A" if is_light else "#94A3B8"
+
+    with left_pane:
+        st.markdown(f"<h4 style='font-family: Orbitron; font-size: 1rem; color: {controls_title_color}; margin-bottom: 0.5rem; font-weight: 800;'>⚡ Slice Controls</h4>", unsafe_allow_html=True)
+        
+        # Metric Selector
+        metric_choice = st.radio(
+            "Primary Metric",
+            options=["Revenue ($)", "Orders Count (#)", "Units Sold (#)"],
+            index=0
+        )
+        metric_map = {
+            "Revenue ($)": ("gross_revenue", "Revenue", "$"),
+            "Orders Count (#)": ("orders_count", "Orders", ""),
+            "Units Sold (#)": ("items_sold", "Units", "")
+        }
+        metric_col, metric_label, metric_prefix = metric_map[metric_choice]
+
+        # Contextual Category Filter
+        cats = sorted(df['category'].dropna().unique().tolist())
+        selected_modal_cats = st.multiselect(
+            "Filter Categories",
+            options=cats,
+            default=cats[:min(len(cats), 6)]
+        )
+
+        modal_slice = df[df['category'].isin(selected_modal_cats)] if selected_modal_cats else df
+
+        st.markdown("<br>", unsafe_allow_html=True)
+        csv_data = modal_slice.to_csv(index=False).encode('utf-8')
+        st.download_button(
+            label="📥 Export Slice (CSV)",
+            data=csv_data,
+            file_name=f"deep_dive_{chart_id}_{datetime.utcnow().strftime('%Y%m%d_%H%M')}.csv",
+            mime="text/csv",
+            width="stretch",
+            key=f"btn_dl_csv_{chart_id}"
+        )
+
+    with right_pane:
+        if chart_id == "daily_trend":
+            trend_title_color = "#0F172A" if is_light else "#38BDF8"
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {trend_title_color}; font-weight: 800;'>📈 Daily Sales & Orders Trajectory</h3>", unsafe_allow_html=True)
+            daily = modal_slice.groupby(modal_slice['full_date'].dt.floor('D')).agg(
+                Revenue=('gross_revenue', 'sum'),
+                Orders=('orders_count', 'sum'),
+                Units=('items_sold', 'sum')
+            ).reset_index()
+
+            line_color = '#0284C7' if is_light else '#00F0FF'
+            fill_color = 'rgba(2, 132, 199, 0.12)' if is_light else 'rgba(0, 240, 255, 0.1)'
+            orders_color = '#7C3AED' if is_light else '#A855F7'
+
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(
+                x=daily['full_date'], y=daily['Revenue'],
+                name='Revenue ($)', mode='lines',
+                line=dict(color=line_color, width=3, shape='spline'),
+                fill='tozeroy', fillcolor=fill_color,
+                hovertemplate=f"<b>%{{x}}</b><br><span style='color:{line_color};'>● Revenue:</span> $%{{y:,.2f}}<extra></extra>"
+            ))
+            fig.add_trace(go.Scatter(
+                x=daily['full_date'], y=daily['Orders'],
+                name='Orders', mode='lines', yaxis='y2',
+                line=dict(color=orders_color, width=2.5, shape='spline'),
+                hovertemplate=f"<b>%{{x}}</b><br><span style='color:{orders_color};'>● Orders:</span> %{{y:,}}<extra></extra>"
+            ))
+            fig.update_layout(
+                paper_bgcolor=pt['paper_bgcolor'], plot_bgcolor=pt['plot_bgcolor'],
+                font=dict(family='Inter', color=axis_font_color, weight="bold" if is_light else "normal"),
+                transition=pt['transition'],
+                xaxis=dict(showgrid=True, gridcolor=pt['grid_color'], tickfont=axis_tick_font, automargin=True),
+                yaxis=dict(showgrid=True, gridcolor=pt['grid_color'], tickprefix="$", tickfont=axis_tick_font, automargin=True),
+                yaxis2=dict(
+                    overlaying='y', side='right', showgrid=False,
+                    title=dict(text="Orders", font=dict(color=orders_color, size=12, family="Inter", weight="bold")),
+                    tickfont=dict(color=orders_color, size=11, family="Inter", weight="bold" if is_light else "normal"),
+                    automargin=True
+                ),
+                legend=dict(
+                    orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1,
+                    font=legend_font,
+                    bgcolor="rgba(255, 255, 255, 0.9)" if is_light else "rgba(15, 23, 42, 0.85)",
+                    bordercolor="#CBD5E1" if is_light else "rgba(0, 240, 255, 0.2)",
+                    borderwidth=1
+                ),
+                hoverlabel=dict(bgcolor=pt['hover_bg'], bordercolor="rgba(2, 132, 199, 0.5)" if is_light else "rgba(0, 240, 255, 0.5)", font=dict(color=pt['hover_font'])),
+                margin=dict(l=95, r=85, t=35, b=65), height=380
+            )
+            st.plotly_chart(fig, width="stretch", theme=None, config={"displayModeBar": False, "staticPlot": False})
+
+            st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 6px; font-weight: 700;'>Active Slice Snapshot:</p>", unsafe_allow_html=True)
+            render_slice_table(daily.tail(15), is_light, height=160)
+
+        elif chart_id == "category_perf":
+            cat_title_color = "#0F172A" if is_light else "#7928CA"
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {cat_title_color}; font-weight: 800;'>🏆 Category Performance & Volume Share</h3>", unsafe_allow_html=True)
+            cat_data = modal_slice.groupby('category').agg(
+                Revenue=('gross_revenue', 'sum'),
+                Units=('items_sold', 'sum'),
+                Orders=('orders_count', 'sum')
+            ).sort_values(by=metric_col.replace('gross_revenue', 'Revenue').replace('orders_count', 'Orders').replace('items_sold', 'Units'), ascending=True).reset_index()
+
+            target_val = metric_col.replace('gross_revenue', 'Revenue').replace('orders_count', 'Orders').replace('items_sold', 'Units')
+            cat_colorscale = [[0, '#0284C7'], [0.5, '#0369A1'], [1, '#0F172A']] if is_light else [[0, '#7928CA'], [0.5, '#00B4D8'], [1, '#00F0FF']]
+            fig = go.Figure(go.Bar(
+                x=cat_data[target_val],
+                y=cat_data['category'],
+                orientation='h',
+                marker=dict(
+                    color=cat_data[target_val],
+                    colorscale=cat_colorscale,
+                    line=dict(color='rgba(2, 132, 199, 0.6)' if is_light else 'rgba(0, 240, 255, 0.4)', width=1)
+                ),
+                hovertemplate=f"<b>%{{y}}</b><br>{metric_label}: {metric_prefix}%{{x:,.2f}}<extra></extra>"
+            ))
+            fig.update_layout(
+                paper_bgcolor=pt['paper_bgcolor'], plot_bgcolor=pt['plot_bgcolor'],
+                font=dict(family='Inter', color=axis_font_color, weight="bold"),
+                transition=pt['transition'],
+                xaxis=dict(showgrid=True, gridcolor=pt['grid_color'], tickprefix=metric_prefix, tickfont=axis_tick_font, automargin=True),
+                yaxis=dict(showgrid=False, tickfont=axis_tick_font, automargin=True),
+                hoverlabel=dict(bgcolor=pt['hover_bg'], bordercolor="rgba(2, 132, 199, 0.5)" if is_light else "rgba(0, 240, 255, 0.5)", font=dict(color=pt['hover_font'])),
+                margin=dict(l=195, r=45, t=30, b=60), height=380
+            )
+            st.plotly_chart(fig, width="stretch", theme=None, config={"displayModeBar": False, "staticPlot": False})
+            st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 6px; font-weight: 700;'>Active Slice Snapshot:</p>", unsafe_allow_html=True)
+            render_slice_table(cat_data, is_light, height=160)
+
+        elif chart_id == "order_status":
+            st_title_color = "#0F172A" if is_light else "#38BDF8"
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {st_title_color}; font-weight: 800;'>📦 Fulfillment & Cancellation Breakdown</h3>", unsafe_allow_html=True)
+            status_df = modal_slice.groupby('order_status')['orders_count'].sum().reset_index()
+            status_colors = {'Delivered': '#10B981', 'Cancelled': '#EF4444', 'Returned': '#F59E0B'}
+            
+            fig = go.Figure(go.Pie(
+                labels=status_df['order_status'],
+                values=status_df['orders_count'],
+                hole=0.6,
+                marker=dict(colors=[status_colors.get(s, '#0284C7' if is_light else '#38BDF8') for s in status_df['order_status']]),
+                textinfo='label+percent',
+                textfont=dict(color="#0F172A" if is_light else "#FFFFFF", family="Inter", size=12, weight="bold"),
+                hovertemplate="<b>%{label}</b><br>Orders: %{value:,} (%{percent})<extra></extra>"
+            ))
+            fig.update_layout(
+                paper_bgcolor=pt['paper_bgcolor'], plot_bgcolor=pt['plot_bgcolor'],
+                font=dict(family='Inter', color=axis_font_color, weight="bold"),
+                transition=pt['transition'],
+                legend=dict(
+                    orientation="h", yanchor="bottom", y=-0.15, xanchor="center", x=0.5,
+                    font=legend_font,
+                    bgcolor="rgba(255, 255, 255, 0.9)" if is_light else "rgba(15, 23, 42, 0.85)",
+                    bordercolor="#CBD5E1" if is_light else "rgba(0, 240, 255, 0.2)",
+                    borderwidth=1
+                ),
+                margin=dict(l=35, r=35, t=25, b=55), height=380
+            )
+            st.plotly_chart(fig, width="stretch", theme=None, config={"displayModeBar": False, "staticPlot": False})
+            st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 6px; font-weight: 700;'>Active Slice Snapshot:</p>", unsafe_allow_html=True)
+            render_slice_table(status_df, is_light, height=160)
+
+        elif chart_id == "payment_method":
+            pay_title_color = "#0F172A" if is_light else "#EC4899"
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {pay_title_color}; font-weight: 800;'>💳 Payment Gateway Distribution</h3>", unsafe_allow_html=True)
+            pay_df = modal_slice.groupby('payment_method')['orders_count'].sum().reset_index()
+            pie_palette = ['#0284C7', '#4338CA', '#06B6D4', '#DB2777', '#10B981'] if is_light else ['#00F0FF', '#7928CA', '#38BDF8', '#EC4899', '#10B981']
+            fig_pay = go.Figure(go.Pie(
+                labels=pay_df['payment_method'],
+                values=pay_df['orders_count'],
+                hole=0.6,
+                rotation=90,
+                marker=dict(colors=pie_palette),
+                textinfo='label+percent',
+                textfont=dict(color="#0F172A" if is_light else "#FFFFFF", family="Inter", size=12, weight="bold"),
+                hovertemplate="<b>%{label}</b><br>Orders: %{value:,} (%{percent})<extra></extra>"
+            ))
+            fig_pay.update_layout(
+                paper_bgcolor=pt['paper_bgcolor'], plot_bgcolor=pt['plot_bgcolor'],
+                font=dict(family='Inter', color=axis_font_color, weight="bold"),
+                transition=pt['transition'],
+                legend=dict(
+                    orientation="h", yanchor="bottom", y=-0.15, xanchor="center", x=0.5,
+                    font=legend_font,
+                    bgcolor="rgba(255, 255, 255, 0.9)" if is_light else "rgba(15, 23, 42, 0.85)",
+                    bordercolor="#CBD5E1" if is_light else "rgba(0, 240, 255, 0.2)",
+                    borderwidth=1
+                ),
+                margin=dict(l=35, r=35, t=25, b=55), height=380
+            )
+            st.plotly_chart(fig_pay, width="stretch", theme=None, config={"displayModeBar": False, "staticPlot": False})
+            st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 6px; font-weight: 700;'>Active Slice Snapshot:</p>", unsafe_allow_html=True)
+            render_slice_table(pay_df, is_light, height=160)
+
+        elif chart_id == "day_of_week":
+            dow_title_color = "#0F172A" if is_light else "#00F0FF"
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {dow_title_color}; font-weight: 800;'>📅 Day-of-Week Purchasing Velocity</h3>", unsafe_allow_html=True)
+            days_order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+            dow_df = modal_slice.groupby('day_name')['gross_revenue'].sum().reindex(days_order).fillna(0.0).reset_index()
+            dow_df.columns = ['Day', 'Revenue']
+
+            max_rev = dow_df['Revenue'].max()
+            peak_c = '#0284C7' if is_light else '#00F0FF'
+            muted_c = '#CBD5E1' if is_light else 'rgba(0, 240, 255, 0.35)'
+            colors_list = [peak_c if r == max_rev else muted_c for r in dow_df['Revenue']]
+
+            fig = go.Figure(go.Bar(
+                x=dow_df['Day'], y=dow_df['Revenue'],
+                marker=dict(color=colors_list, line=dict(color=peak_c, width=1)),
+                hovertemplate="<b>%{x}</b><br>Revenue: $%{y:,.2f}<extra></extra>"
+            ))
+            fig.update_layout(
+                paper_bgcolor=pt['paper_bgcolor'], plot_bgcolor=pt['plot_bgcolor'],
+                font=dict(family='Inter', color=axis_font_color, weight="bold"),
+                transition=pt['transition'],
+                xaxis=dict(showgrid=False, title=dict(text="Day of Week", font=dict(color=axis_font_color, family="Inter", size=12, weight="bold"), standoff=22), tickfont=axis_tick_font, automargin=True),
+                yaxis=dict(showgrid=True, gridcolor=pt['grid_color'], tickprefix="$", title=dict(text="Revenue ($)", font=dict(color=axis_font_color, family="Inter", size=12, weight="bold"), standoff=16), tickfont=axis_tick_font, automargin=True),
+                hoverlabel=dict(bgcolor=pt['hover_bg'], font=dict(color=pt['hover_font'])),
+                margin=dict(l=85, r=35, t=30, b=65), height=380
+            )
+            st.plotly_chart(fig, width="stretch", theme=None, config={"displayModeBar": False, "staticPlot": False})
+            st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 6px; font-weight: 700;'>Active Slice Snapshot:</p>", unsafe_allow_html=True)
+            render_slice_table(dow_df, is_light, height=160)
+
+

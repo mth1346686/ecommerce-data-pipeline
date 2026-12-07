@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import psycopg
@@ -90,6 +91,27 @@ def build(cur,run_id):
                 model_version=MODEL_VERSION,source_invalid_orders=source_result['invalid_orders'])
 
 
+def emit_dashboard_signal(result):
+    """Update the lightweight dashboard signal file (in writable data/) when warehouse data changes."""
+    signal_path=ROOT/'data'/'.pipeline_signal.json'
+    rows_added=sum((result.get('rows_added') or {}).values())
+    if result.get('status')!='built' and rows_added==0 and signal_path.exists():
+        return
+    try:
+        signal_path.parent.mkdir(parents=True,exist_ok=True)
+        payload={
+            'run_id':result.get('run_id'),
+            'status':result.get('status'),
+            'rows_added':rows_added,
+            'fact_rows':(result.get('counts') or {}).get('fact_sales',0),
+            'realized_item_revenue_egp':result.get('realized_item_revenue_egp'),
+            'updated_at_utc':datetime.now(timezone.utc).isoformat(),
+        }
+        signal_path.write_text(json.dumps(payload,indent=2),encoding='utf-8')
+    except OSError:
+        pass
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--run-id',required=True)
@@ -105,6 +127,7 @@ def main():
         with conn.cursor() as cur:
             result=build(cur,args.run_id)
     result['committed']=True
+    emit_dashboard_signal(result)
     print(json.dumps(result,indent=2))
     print('Warehouse build committed successfully.')
 
