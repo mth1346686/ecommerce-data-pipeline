@@ -26,85 +26,72 @@ def _load_airflow_credentials() -> dict[str, str]:
 def render_login_screen():
     apply_custom_styles(view_mode="login")
 
-    # Floating top-left (Presentation Course) & top-right (Project Roadmap) glassmorphic pills on exact same axis
+    # Native Streamlit buttons styled as floating top-left (Presentation Course) & top-right (Project Roadmap) pills
+    # (Works 100% reliably on Streamlit Community Cloud without target="_top" iframe navigation blocks)
     st.markdown("""
     <style>
-      .floating-docs-pill {
-        position: fixed;
-        top: 24px;
-        z-index: 9999;
-        display: inline-flex;
-        align-items: center;
-        gap: 9px;
-        padding: 10px 20px;
-        border-radius: 999px;
-        background: rgba(15, 23, 42, 0.72);
-        backdrop-filter: blur(14px);
-        border: 1.5px solid rgba(0, 240, 255, 0.45);
+      .st-key-login_pres_btn, .st-key-login_road_btn {
+        position: fixed !important;
+        top: 22px !important;
+        z-index: 9999 !important;
+        width: auto !important;
+      }
+      .st-key-login_pres_btn { left: 26px !important; }
+      .st-key-login_road_btn { right: 26px !important; }
+
+      .st-key-login_pres_btn button, .st-key-login_road_btn button {
+        border-radius: 999px !important;
+        padding: 9px 18px !important;
+        background: rgba(15, 23, 42, 0.78) !important;
+        backdrop-filter: blur(14px) !important;
         color: #E2E8F0 !important;
-        font-family: 'Inter', sans-serif;
-        font-size: 13.5px;
-        font-weight: 700;
-        text-decoration: none !important;
-        box-shadow: 0 0 22px rgba(0, 240, 255, 0.22);
-        transition: all 0.25s ease;
+        font-family: 'Inter', sans-serif !important;
+        font-size: 13.5px !important;
+        font-weight: 700 !important;
+        transition: all 0.25s ease !important;
+        width: auto !important;
+        min-height: 0 !important;
       }
-      .floating-docs-pill.left {
-        left: 28px;
-        border-color: rgba(168, 85, 247, 0.55);
-        box-shadow: 0 0 22px rgba(168, 85, 247, 0.24);
+      .st-key-login_pres_btn button {
+        border: 1.5px solid rgba(168, 85, 247, 0.58) !important;
+        box-shadow: 0 0 22px rgba(168, 85, 247, 0.26) !important;
       }
-      .floating-docs-pill.right {
-        right: 28px;
-      }
-      .floating-docs-pill:hover {
-        transform: translateY(-2px);
-        border-color: #00F0FF;
+      .st-key-login_pres_btn button:hover {
+        transform: translateY(-2px) !important;
+        border-color: #A855F7 !important;
         color: #FFFFFF !important;
-        box-shadow: 0 0 30px rgba(0, 240, 255, 0.48);
-        background: rgba(15, 23, 42, 0.90);
+        box-shadow: 0 0 30px rgba(168, 85, 247, 0.52) !important;
       }
-      .floating-docs-pill.left:hover {
-        border-color: #A855F7;
-        box-shadow: 0 0 30px rgba(168, 85, 247, 0.52);
+      .st-key-login_road_btn button {
+        border: 1.5px solid rgba(0, 240, 255, 0.50) !important;
+        box-shadow: 0 0 22px rgba(0, 240, 255, 0.24) !important;
       }
-      .floating-docs-dot {
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-        background: #00F0FF;
-        box-shadow: 0 0 10px #00F0FF;
-      }
-      .floating-docs-dot.purple {
-        background: #A855F7;
-        box-shadow: 0 0 10px #A855F7;
+      .st-key-login_road_btn button:hover {
+        transform: translateY(-2px) !important;
+        border-color: #00F0FF !important;
+        color: #FFFFFF !important;
+        box-shadow: 0 0 30px rgba(0, 240, 255, 0.50) !important;
       }
       @media (max-width: 768px) {
-        .floating-docs-pill {
-          top: 10px;
-          right: 10px;
-          padding: 6px 11px;
-          font-size: 0.72rem;
-          gap: 6px;
-        }
-        .floating-docs-pill.left {
-          left: 10px;
-          right: auto;
+        .st-key-login_pres_btn { top: 10px !important; left: 10px !important; }
+        .st-key-login_road_btn { top: 10px !important; right: 10px !important; }
+        .st-key-login_pres_btn button, .st-key-login_road_btn button {
+          padding: 6px 11px !important;
+          font-size: 11.5px !important;
         }
         .block-container {
           padding-top: 3.4rem !important;
         }
       }
     </style>
-    <a class="floating-docs-pill left" href="?doc=presentation" target="_top">
-      <span class="floating-docs-dot purple"></span>
-      <span>🎓 Presentation Course</span>
-    </a>
-    <a class="floating-docs-pill right" href="?doc=roadmap" target="_top">
-      <span class="floating-docs-dot"></span>
-      <span>📖 Project Roadmap &amp; Docs</span>
-    </a>
     """, unsafe_allow_html=True)
+
+    if st.button("🎓 Presentation Course", key="login_pres_btn"):
+        st.session_state.doc_view = "presentation"
+        st.rerun()
+    if st.button("📖 Project Roadmap & Docs", key="login_road_btn"):
+        st.session_state.doc_view = "roadmap"
+        st.rerun()
 
     # Centered Form Container
     with st.form("login_form", clear_on_submit=False):
