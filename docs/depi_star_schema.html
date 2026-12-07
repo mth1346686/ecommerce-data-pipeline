@@ -669,16 +669,24 @@
     });
 
     function initSchemaView() {
+      try {
+        if (window.frameElement) {
+          window.frameElement.style.removeProperty('height');
+        }
+      } catch (e) {}
       fitToScreen();
       drawConnectors();
     }
+    initSchemaView();
     window.addEventListener('DOMContentLoaded', initSchemaView);
     window.addEventListener('load', initSchemaView);
     window.addEventListener('resize', fitToScreen);
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(() => { fitToScreen(); drawConnectors(); }).observe(viewport);
     }
-    setTimeout(initSchemaView, 250);
+    requestAnimationFrame(initSchemaView);
+    setTimeout(initSchemaView, 150);
+    setTimeout(initSchemaView, 450);
   </script>
 </body>
 </html>

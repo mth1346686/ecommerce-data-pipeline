@@ -739,6 +739,7 @@ def render_documentation_portal():
         iframe[height="840"] {
           height: 76dvh !important;
           min-height: 460px !important;
+          max-height: 76dvh !important;
         }
       }
     </style>
