@@ -19,6 +19,42 @@
       user-select: none;
     }
 
+    /* Smooth Loading Splash */
+    .deck-loader {
+      position: fixed;
+      inset: 0;
+      z-index: 999999;
+      background: radial-gradient(circle at 50% 45%, rgba(0, 168, 232, 0.16) 0%, #021229 70%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      transition: opacity 0.35s ease, visibility 0.35s ease;
+    }
+    .deck-loader.hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+    .loader-ring {
+      width: 52px; height: 52px;
+      border-radius: 50%;
+      border: 3px solid rgba(56, 189, 248, 0.20);
+      border-top-color: #00E5FF;
+      border-right-color: #A855F7;
+      animation: spinLoader 0.85s linear infinite;
+      box-shadow: 0 0 24px rgba(0, 229, 255, 0.30);
+    }
+    .loader-text {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #38BDF8;
+    }
+    @keyframes spinLoader { to { transform: rotate(360deg); } }
+
     .course-shell { display: flex; width: 100vw; height: 100vh; }
 
     /* PowerPoint-Style Collapsible Thumbnail Sidebar */
@@ -31,7 +67,7 @@
       flex-direction: column;
       padding: 12px 10px;
       color: #E2E8F0;
-      transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+      transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1);
       overflow: hidden;
       z-index: 20;
     }
@@ -63,26 +99,16 @@
     .sb-item {
       position: relative;
       display: flex; align-items: center; justify-content: center;
-      padding: 4px;
-      border-radius: 10px;
-      cursor: pointer;
-      transition: all 0.22s ease;
-      border: 2px solid transparent;
+      padding: 4px; border-radius: 10px; cursor: pointer;
+      transition: all 0.2s ease; border: 2px solid transparent;
       background: rgba(255, 255, 255, 0.03);
     }
-    .sidebar.expanded .sb-item {
-      padding: 5px;
-      display: block;
-    }
-    .sb-item:hover {
-      background: rgba(56, 189, 248, 0.14);
-      border-color: rgba(56, 189, 248, 0.45);
-      transform: translateY(-1px);
-    }
+    .sidebar.expanded .sb-item { padding: 5px; display: block; }
+    .sb-item:hover { background: rgba(56, 189, 248, 0.14); border-color: rgba(56, 189, 248, 0.45); }
     .sb-item.active {
       background: linear-gradient(135deg, rgba(0, 168, 232, 0.25), rgba(168, 85, 247, 0.18));
       border-color: #00A8E8;
-      box-shadow: 0 0 16px rgba(0, 168, 232, 0.40);
+      box-shadow: 0 0 14px rgba(0, 168, 232, 0.38);
     }
 
     .sb-num {
@@ -90,75 +116,62 @@
       display: flex; align-items: center; justify-content: center;
       font-size: 11px; font-weight: 800; color: #CBD5E1; flex-shrink: 0;
     }
-    .sb-item.active .sb-num { background: #00A8E8; color: #031B3A; box-shadow: 0 0 10px rgba(0,168,232,0.6); }
+    .sb-item.active .sb-num { background: #00A8E8; color: #031B3A; }
 
-    /* Thumbnail preview inside expanded sidebar (PowerPoint Slide Sorter style) */
     .sb-thumb-wrap {
-      display: none;
-      position: relative;
-      width: 100%;
-      aspect-ratio: 16 / 9;
-      border-radius: 7px;
-      overflow: hidden;
-      background: #021229;
+      display: none; position: relative; width: 100%; aspect-ratio: 16 / 9;
+      border-radius: 7px; overflow: hidden; background: #021229;
     }
     .sidebar.expanded .sb-thumb-wrap { display: block; }
     .sidebar.expanded .sb-num-collapsed { display: none; }
-
-    .sb-thumb {
-      width: 100%; height: 100%;
-      object-fit: cover;
-      display: block;
-      transition: transform 0.25s ease;
-    }
-    .sb-item:hover .sb-thumb { transform: scale(1.03); }
-
+    .sb-thumb { width: 100%; height: 100%; object-fit: cover; display: block; }
     .sb-thumb-badge {
-      position: absolute;
-      bottom: 5px; left: 6px;
-      padding: 2px 7px;
-      border-radius: 6px;
-      background: rgba(2, 18, 41, 0.85);
-      border: 1px solid rgba(56, 189, 248, 0.45);
-      color: #E2E8F0;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 10.5px;
-      font-weight: 800;
-      backdrop-filter: blur(4px);
+      position: absolute; bottom: 5px; left: 6px; padding: 2px 7px; border-radius: 6px;
+      background: rgba(2, 18, 41, 0.85); border: 1px solid rgba(56, 189, 248, 0.45);
+      color: #E2E8F0; font-family: 'JetBrains Mono', monospace; font-size: 10.5px; font-weight: 800;
     }
-    .sb-item.active .sb-thumb-badge {
-      background: #00A8E8;
-      color: #021229;
-      border-color: #FFFFFF;
-    }
+    .sb-item.active .sb-thumb-badge { background: #00A8E8; color: #021229; border-color: #FFFFFF; }
 
     /* Main Stage */
     .stage-wrap {
       flex: 1; display: flex; flex-direction: column; height: 100vh;
       background: radial-gradient(circle at 15% 15%, rgba(0, 168, 232, 0.14) 0%, transparent 45%), #02152E;
       position: relative; overflow: hidden;
-      perspective: 1400px;
     }
-    .stage-wrap.pseudo-fs {
-      position: fixed; inset: 0; z-index: 99999; width: 100vw; height: 100vh;
-      background: #000814;
+
+    /* Top Controls Bar (immediately accessible at top in normal mode) */
+    .top-controls-bar {
+      height: 50px;
+      background: rgba(3, 25, 54, 0.96);
+      border-bottom: 1px solid rgba(0, 168, 232, 0.24);
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 20px; color: #E2E8F0; flex-shrink: 0; z-index: 25;
     }
+    .ctrl-group { display: flex; align-items: center; gap: 10px; }
+    .ctrl-btn {
+      padding: 7px 14px; border-radius: 9px; border: 1px solid rgba(56, 189, 248, 0.45);
+      background: rgba(0, 168, 232, 0.14); color: #FFFFFF; font-size: 12.5px; font-weight: 700;
+      cursor: pointer; transition: all 0.2s ease; white-space: nowrap;
+    }
+    .ctrl-btn:hover:not(:disabled) { background: #00A8E8; color: #031B3A; }
+    .ctrl-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+    .ctrl-btn.fs-primary {
+      background: linear-gradient(135deg, #00A8E8, #6366F1);
+      border-color: rgba(56, 189, 248, 0.75);
+      box-shadow: 0 4px 14px rgba(0, 168, 232, 0.32);
+    }
+    .ctrl-btn.fs-primary:hover { filter: brightness(1.12); color: #FFFFFF; }
+    .slide-counter { font-family: 'JetBrains Mono', monospace; font-size: 12.5px; font-weight: 700; color: #38BDF8; }
+    .hint-text { font-size: 11.5px; color: #94A3B8; }
 
     .slide-viewport {
       flex: 1; position: relative; overflow: hidden; display: flex;
-      align-items: center; justify-content: center; padding: 12px 18px; cursor: grab;
+      align-items: center; justify-content: center; padding: 14px 20px; cursor: grab;
     }
     .slide-viewport:active { cursor: grabbing; }
 
-    /* Zero empty space in Fullscreen */
-    .stage-wrap.pseudo-fs .slide-viewport {
-      padding: 0 !important;
-      width: 100vw;
-      height: 100vh;
-    }
-
     .edge-zone {
-      position: absolute; top: 0; bottom: 0; width: 64px; z-index: 15;
+      position: absolute; top: 0; bottom: 0; width: 60px; z-index: 15;
       display: flex; align-items: center; justify-content: center; cursor: pointer;
       opacity: 0; transition: opacity 0.25s ease;
     }
@@ -166,21 +179,14 @@
     .edge-zone.right { right: 0; background: linear-gradient(270deg, rgba(0, 168, 232, 0.22), transparent); }
     .edge-zone:hover { opacity: 1; }
     .edge-arrow {
-      width: 42px; height: 42px; border-radius: 50%; background: rgba(3, 27, 58, 0.90);
+      width: 40px; height: 40px; border-radius: 50%; background: rgba(3, 27, 58, 0.90);
       border: 1.5px solid rgba(0, 168, 232, 0.65); color: #00A8E8; font-size: 22px; font-weight: 800;
-      display: flex; align-items: center; justify-content: center; box-shadow: 0 0 20px rgba(0, 168, 232, 0.5);
+      display: flex; align-items: center; justify-content: center;
     }
 
     .slide-frame {
       position: relative; width: 100%; height: 100%;
-      display: flex; align-items: center; justify-content: center;
-      transform-style: preserve-3d;
-      transition: transform 0.18s ease-out;
-      overflow: hidden;
-    }
-    .stage-wrap.pseudo-fs .slide-frame {
-      width: 100vw;
-      height: 100vh;
+      display: flex; align-items: center; justify-content: center; overflow: hidden;
     }
 
     .slide-img {
@@ -188,13 +194,35 @@
       object-fit: contain; border-radius: 12px;
       box-shadow: 0 20px 54px rgba(0, 0, 0, 0.58), 0 0 28px rgba(0, 168, 232, 0.24);
       border: 1.5px solid rgba(0, 168, 232, 0.50);
-      animation: slideEnter3D 0.42s cubic-bezier(0.22, 1, 0.36, 1) both,
-                 livingFloat 9s ease-in-out 0.42s infinite;
+      animation: slideEnter3D 0.40s cubic-bezier(0.22, 1, 0.36, 1) both,
+                 livingFloat 9s ease-in-out 0.40s infinite;
       pointer-events: none;
       will-change: transform, opacity;
     }
 
-    /* Fullscreen image fills 100% edge-to-edge with zero blank margins */
+    /* PURE SLIDESHOW FULLSCREEN MODE: hide ALL external UI, headers, sidebars, and controls */
+    .stage-wrap.pseudo-fs {
+      position: fixed; inset: 0; z-index: 99999; width: 100vw; height: 100vh;
+      background: #000000;
+    }
+    .stage-wrap.pseudo-fs .top-controls-bar,
+    .stage-wrap.pseudo-fs .edge-zone,
+    .stage-wrap.pseudo-fs .home-float-btn {
+      display: none !important;
+    }
+    .course-shell.in-fs .sidebar {
+      display: none !important;
+    }
+    .stage-wrap.pseudo-fs .slide-viewport {
+      padding: 0 !important;
+      width: 100vw;
+      height: 100vh;
+      cursor: pointer;
+    }
+    .stage-wrap.pseudo-fs .slide-frame {
+      width: 100vw;
+      height: 100vh;
+    }
     .stage-wrap.pseudo-fs .slide-img {
       width: 100%;
       height: 100%;
@@ -204,27 +232,20 @@
       border-radius: 0;
       border: none;
       box-shadow: none;
-      animation: slideEnter3D 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+      animation: slideEnter3D 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
     }
 
     @keyframes slideEnter3D {
-      0% {
-        opacity: 0;
-        transform: translateX(30px) scale(0.97);
-      }
-      100% {
-        opacity: 1;
-        transform: translateX(0) scale(1);
-      }
+      0% { opacity: 0; transform: translateX(28px) scale(0.975); }
+      100% { opacity: 1; transform: translateX(0) scale(1); }
     }
-
     @keyframes livingFloat {
       0%, 100% { transform: scale(1); }
       50%      { transform: scale(1.01); }
     }
 
     .home-float-btn {
-      display: none; position: absolute; bottom: 72px; right: 24px; z-index: 25;
+      display: none; position: absolute; bottom: 20px; right: 24px; z-index: 25;
       padding: 11px 22px; border-radius: 12px; border: 1.5px solid rgba(0, 229, 255, 0.6);
       background: linear-gradient(135deg, #00A8E8, #0077C8); color: #FFFFFF;
       font-size: 14px; font-weight: 800; cursor: pointer;
@@ -232,8 +253,8 @@
     }
 
     .end-modal-overlay {
-      display: none; position: absolute; inset: 0; z-index: 9999;
-      background: rgba(2, 18, 41, 0.82); backdrop-filter: blur(8px);
+      display: none; position: fixed; inset: 0; z-index: 100000;
+      background: rgba(2, 18, 41, 0.84); backdrop-filter: blur(8px);
       align-items: center; justify-content: center; padding: 24px;
     }
     .end-modal-overlay.open { display: flex; }
@@ -247,44 +268,6 @@
     .end-modal-card p { font-size: 14.5px; color: #CBD5E1; line-height: 1.55; margin-bottom: 22px; }
     .end-modal-actions { display: flex; gap: 12px; justify-content: center; }
 
-    .controls-bar {
-      height: 50px; background: rgba(3, 25, 54, 0.96);
-      border-top: 1px solid rgba(0, 168, 232, 0.24);
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 0 24px; color: #E2E8F0; flex-shrink: 0;
-      transition: opacity 0.28s ease, transform 0.28s ease;
-    }
-
-    /* In Fullscreen, float the controls bar as a sleek bottom glass pill so it takes 0px height */
-    .stage-wrap.pseudo-fs .controls-bar {
-      position: fixed;
-      bottom: 14px;
-      left: 50%;
-      transform: translateX(-50%);
-      width: min(860px, 94vw);
-      height: 46px;
-      border-radius: 14px;
-      border: 1px solid rgba(56, 189, 248, 0.38);
-      background: rgba(3, 22, 48, 0.78);
-      backdrop-filter: blur(10px);
-      z-index: 30;
-      opacity: 0.28;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-    }
-    .stage-wrap.pseudo-fs .controls-bar:hover {
-      opacity: 1;
-    }
-
-    .ctrl-btn {
-      padding: 7px 15px; border-radius: 9px; border: 1px solid rgba(56, 189, 248, 0.45);
-      background: rgba(0, 168, 232, 0.14); color: #FFFFFF; font-size: 12.5px; font-weight: 700;
-      cursor: pointer; transition: all 0.2s ease;
-    }
-    .ctrl-btn:hover:not(:disabled) { background: #00A8E8; color: #031B3A; }
-    .ctrl-btn:disabled { opacity: 0.35; cursor: not-allowed; }
-    .slide-counter { font-family: 'JetBrains Mono', monospace; font-size: 12.5px; font-weight: 700; color: #38BDF8; }
-    .hint-text { font-size: 11.5px; color: #94A3B8; }
-
     /* Mobile & Tablet Responsiveness */
     @media (max-width: 768px) {
       .sidebar { width: 46px; padding: 8px 5px; }
@@ -295,20 +278,23 @@
       .sb-toggle { width: 34px; height: 30px; font-size: 14px; }
       .slide-viewport { padding: 8px; }
       .hint-text { display: none; }
-      .controls-bar { padding: 0 10px; height: 52px; gap: 6px; }
-      .ctrl-btn { padding: 6px 10px; font-size: 11.5px; }
+      .top-controls-bar { padding: 0 10px; height: 48px; }
+      .ctrl-btn { padding: 6px 9px; font-size: 11.5px; }
       .slide-counter { font-size: 11px; }
       .edge-zone { width: 38px; }
-      .edge-arrow { width: 32px; height: 32px; font-size: 18px; }
     }
-
     @media (max-width: 768px) and (orientation: portrait) {
       .stage-wrap.pseudo-fs .slide-img { object-fit: contain; }
     }
   </style>
 </head>
 <body>
-  <div class="course-shell">
+  <div class="deck-loader" id="deckLoader">
+    <div class="loader-ring"></div>
+    <div class="loader-text">Loading Presentation...</div>
+  </div>
+
+  <div class="course-shell" id="courseShell">
     <aside class="sidebar expanded" id="sidebar">
       <div class="sb-top">
         <div class="sb-head-text">
@@ -321,8 +307,18 @@
       <ul class="sb-list" id="sidebarList"></ul>
     </aside>
 
-    <!-- Normal view by default; Fullscreen activates on button click -->
     <main class="stage-wrap" id="stageWrap">
+      <!-- Top Controls Bar (immediately accessible in normal mode, completely hidden in Fullscreen) -->
+      <header class="top-controls-bar" id="topControlsBar">
+        <div class="ctrl-group">
+          <button class="ctrl-btn" id="prevBtn" onclick="goSlide(current - 1)">← Previous</button>
+          <div class="slide-counter" id="slideCounter">Slide 1 / 27</div>
+          <button class="ctrl-btn" id="nextBtn" onclick="tryAdvance()">Next →</button>
+        </div>
+        <span class="hint-text">Space / Arrows / Swipe · Esc exits Fullscreen</span>
+        <button class="ctrl-btn fs-primary" id="fsBtn" onclick="enterFullscreenMode(true)">⛶ Fullscreen</button>
+      </header>
+
       <div class="slide-viewport" id="slideViewport">
         <div class="edge-zone left" onclick="goSlide(current - 1)" title="Previous Slide"><div class="edge-arrow">‹</div></div>
         <div class="edge-zone right" onclick="tryAdvance()" title="Next Slide"><div class="edge-arrow">›</div></div>
@@ -343,40 +339,29 @@
           </div>
         </div>
       </div>
-
-      <footer class="controls-bar">
-        <button class="ctrl-btn" id="prevBtn" onclick="goSlide(current - 1)">← Previous</button>
-        <span class="hint-text">Drag / swipe or click edge to navigate</span>
-        <div style="display:flex; align-items:center; gap:10px;">
-          <button class="ctrl-btn" id="fsBtn" onclick="toggleFullscreen()">⛶ Fullscreen</button>
-          <div class="slide-counter" id="slideCounter">Slide 1 / 27</div>
-          <button class="ctrl-btn" id="nextBtn" onclick="tryAdvance()">Next →</button>
-        </div>
-      </footer>
     </main>
   </div>
 
   <script>
     /* __SLIDES_DATA__ */
     const SLIDES_SRC = window.__INJECTED_SLIDES__ || Array.from({ length: 27 }, (_, i) => `../src/dashboard/assets/Project_Presentation/${i + 1}.png`);
-    const THUMBS_SRC = window.__INJECTED_THUMBS__ || SLIDES_SRC;
 
+    const deckLoader = document.getElementById('deckLoader');
+    const courseShell = document.getElementById('courseShell');
     const sbList = document.getElementById('sidebarList');
     const sidebar = document.getElementById('sidebar');
     const stageWrap = document.getElementById('stageWrap');
     const viewport = document.getElementById('slideViewport');
-    const slideFrame = document.getElementById('slideFrame');
     const slideImg = document.getElementById('slideImg');
     const homeFloatBtn = document.getElementById('homeFloatBtn');
     const prevBtn = document.getElementById('prevBtn');
     const nextBtn = document.getElementById('nextBtn');
-    const fsBtn = document.getElementById('fsBtn');
     const counter = document.getElementById('slideCounter');
     const progress = document.getElementById('progressFill');
     let current = 0;
+    let inNativeFs = false;
 
-    // Build PowerPoint-style lightweight thumbnail list in sidebar
-    THUMBS_SRC.forEach((src, idx) => {
+    SLIDES_SRC.forEach((src, idx) => {
       const li = document.createElement('li');
       li.className = 'sb-item' + (idx === 0 ? ' active' : '');
       li.title = `Slide ${idx + 1}`;
@@ -465,13 +450,9 @@
     }
 
     function returnToSignIn() {
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-      setParentIframeFullscreen(false);
+      exitFullscreenMode();
       const backBtn = findBackButtonInAncestors();
-      if (backBtn) {
-        backBtn.click();
-        return;
-      }
+      if (backBtn) { backBtn.click(); return; }
       try { window.top.location.href = '?doc=close'; } catch (e) {}
     }
 
@@ -484,54 +465,64 @@
       try { window.focus(); } catch (e) {}
     }
 
-    function enterFullscreenMode() {
+    function enterFullscreenMode(requestNative = true) {
+      courseShell.classList.add('in-fs');
       stageWrap.classList.add('pseudo-fs');
-      fsBtn.textContent = '✕ Exit Fullscreen';
       setParentIframeFullscreen(true);
       focusStage();
+      if (requestNative && stageWrap.requestFullscreen) {
+        stageWrap.requestFullscreen().then(() => {
+          inNativeFs = true;
+          focusStage();
+        }).catch(() => {});
+      }
     }
 
     function exitFullscreenMode() {
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      if (document.fullscreenElement) {
+        inNativeFs = false;
+        document.exitFullscreen().catch(() => {});
+      }
+      inNativeFs = false;
+      courseShell.classList.remove('in-fs');
       stageWrap.classList.remove('pseudo-fs');
-      sidebar.classList.add('expanded'); // Automatically show expanded thumbnail sidebar
-      fsBtn.textContent = '⛶ Fullscreen';
+      if (window.innerWidth > 768) sidebar.classList.add('expanded');
       setParentIframeFullscreen(false);
       focusStage();
     }
 
-    function toggleFullscreen() {
-      if (document.fullscreenElement || stageWrap.classList.contains('pseudo-fs')) {
-        exitFullscreenMode();
-      } else {
-        enterFullscreenMode();
-        if (stageWrap.requestFullscreen) {
-          stageWrap.requestFullscreen().then(() => focusStage()).catch(() => {});
-        }
-      }
-    }
-
+    // Reliable Esc recovery when browser exits native fullscreen first
     document.addEventListener('fullscreenchange', () => {
       if (document.fullscreenElement) {
+        inNativeFs = true;
         focusStage();
-      } else if (!stageWrap.classList.contains('pseudo-fs')) {
-        sidebar.classList.add('expanded');
-        fsBtn.textContent = '⛶ Fullscreen';
-        setParentIframeFullscreen(false);
+      } else if (inNativeFs || stageWrap.classList.contains('pseudo-fs')) {
+        exitFullscreenMode();
       }
     });
 
-    let dragStartX = null;
+    // Click navigation in pure fullscreen + drag/swipe in both modes
+    let dragStartX = null, dragMoved = false;
     viewport.addEventListener('mousedown', (e) => {
       if (e.target.closest('.edge-zone') || e.target.closest('button')) return;
       dragStartX = e.clientX;
+      dragMoved = false;
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (dragStartX !== null && Math.abs(e.clientX - dragStartX) > 10) dragMoved = true;
     });
     window.addEventListener('mouseup', (e) => {
       if (dragStartX === null) return;
       const dx = e.clientX - dragStartX;
       dragStartX = null;
-      if (dx < -60) tryAdvance();
-      else if (dx > 60) goSlide(current - 1);
+      if (dx < -60) { tryAdvance(); return; }
+      if (dx > 60) { goSlide(current - 1); return; }
+      // Pure fullscreen click-to-advance (left 25% goes back, right 75% goes next)
+      if (!dragMoved && stageWrap.classList.contains('pseudo-fs') && !document.getElementById('endModal').classList.contains('open')) {
+        const rect = viewport.getBoundingClientRect();
+        if (e.clientX - rect.left < rect.width * 0.25) goSlide(current - 1);
+        else tryAdvance();
+      }
     });
 
     let touchStartX = null;
@@ -546,8 +537,11 @@
 
     function handleKeyNavigation(e) {
       if (e.key === 'Escape') {
+        e.preventDefault();
         closeEndModal();
-        if (stageWrap.classList.contains('pseudo-fs')) exitFullscreenMode();
+        if (stageWrap.classList.contains('pseudo-fs') || document.fullscreenElement) {
+          exitFullscreenMode();
+        }
         return;
       }
       if (e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar' || e.key === 'ArrowRight') {
@@ -564,12 +558,22 @@
     }
 
     window.addEventListener('keydown', handleKeyNavigation, true);
+    try {
+      window.parent.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && stageWrap.classList.contains('pseudo-fs')) {
+          exitFullscreenMode();
+        }
+      }, true);
+    } catch (e) {}
 
-    if (window.innerWidth <= 768) {
-      sidebar.classList.remove('expanded');
-    }
+    slideImg.addEventListener('load', () => {
+      deckLoader.classList.add('hidden');
+    });
+
+    if (window.innerWidth <= 768) sidebar.classList.remove('expanded');
     setParentIframeFullscreen(false);
     goSlide(0);
+    setTimeout(() => deckLoader.classList.add('hidden'), 1200);
     focusStage();
   </script>
 </body>

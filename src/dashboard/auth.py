@@ -87,6 +87,13 @@ def render_login_screen():
     """, unsafe_allow_html=True)
 
     if st.button("🎓 Presentation Course", key="login_pres_btn"):
+        st.markdown("""
+        <div style="position:fixed;inset:0;z-index:999999;background:radial-gradient(circle at 50% 45%,rgba(0,168,232,0.18),#020817 70%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;">
+          <div style="width:48px;height:48px;border-radius:50%;border:3px solid rgba(56,189,248,0.22);border-top-color:#00E5FF;border-right-color:#A855F7;animation:spinP 0.8s linear infinite;"></div>
+          <div style="color:#38BDF8;font-family:Inter,sans-serif;font-size:15px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;">Loading Presentation...</div>
+          <style>@keyframes spinP{to{transform:rotate(360deg);}}</style>
+        </div>
+        """, unsafe_allow_html=True)
         st.session_state.doc_view = "presentation"
         st.rerun()
     if st.button("📖 Project Roadmap & Docs", key="login_road_btn"):
@@ -656,13 +663,14 @@ def render_documentation_portal():
     if target_file.exists():
         html_src = target_file.read_text(encoding="utf-8")
         if doc_mode == "presentation":
-            slide_uris = _load_presentation_slide_uris()
-            if slide_uris:
-                html_src = html_src.replace(
-                    "/* __SLIDES_DATA__ */",
-                    f"window.__INJECTED_SLIDES__ = {json.dumps(slide_uris)};",
-                    1,
-                )
+            with st.spinner("Loading Presentation..."):
+                slide_uris = _load_presentation_slide_uris()
+                if slide_uris:
+                    html_src = html_src.replace(
+                        "/* __SLIDES_DATA__ */",
+                        f"window.__INJECTED_SLIDES__ = {json.dumps(slide_uris)};",
+                        1,
+                    )
         # Hide duplicate standalone header links when embedded under native Streamlit nav bar
         embed_css = "<style>.star-cta, .nav-btn { display: none !important; }</style></head>"
         html_src = html_src.replace("</head>", embed_css, 1)
