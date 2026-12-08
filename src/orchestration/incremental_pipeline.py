@@ -133,10 +133,11 @@ def transformation(descriptor):
 
 
 def load(descriptor):
-    transformation(descriptor)
-    # Retry-safe: store append and warehouse build each have their own commit/checkpoint.
+    report=transformation(descriptor)
+    # Retry-safe: store append and incremental warehouse build each have their own commit/checkpoint.
     cli('src/load/load_incremental_batch.py','--run-id',descriptor['run_id'],'--batch-id',descriptor['batch_id'])
-    cli('src/warehouse/build_warehouse.py','--run-id',descriptor['run_id'])
+    cli('src/warehouse/build_warehouse.py','--run-id',descriptor['run_id'],
+        '--first-order-id',report['first_order_id'],'--last-order-id',report['last_order_id'])
     return descriptor
 
 
