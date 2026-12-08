@@ -676,13 +676,14 @@ def render_warp_transition_screen():
     st.rerun()
 
 
-@st.cache_data
+@st.cache_data(show_spinner=False)
 def _load_presentation_slide_uris() -> list[str]:
-    """Load all slide images from assets/Project_Presentation in natural numeric order."""
+    """Load all slide images from assets/Project_Presentation (using pre-built .webp_cache for 6x faster Cloud loads)."""
     import re
     pres_dir = Path(__file__).resolve().parent / "assets" / "Project_Presentation"
     if not pres_dir.exists():
         return []
+    cache_dir = pres_dir / ".webp_cache"
     mime_map = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
     files = [f for f in pres_dir.iterdir() if f.is_file() and f.suffix.lower() in mime_map]
 
@@ -693,8 +694,13 @@ def _load_presentation_slide_uris() -> list[str]:
     files.sort(key=_nat_key)
     uris = []
     for img_path in files:
-        b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
-        uris.append(f"data:{mime_map[img_path.suffix.lower()]};base64,{b64}")
+        webp_path = cache_dir / f"{img_path.stem}_slide.webp"
+        if webp_path.exists():
+            b64 = base64.b64encode(webp_path.read_bytes()).decode("ascii")
+            uris.append(f"data:image/webp;base64,{b64}")
+        else:
+            b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+            uris.append(f"data:{mime_map[img_path.suffix.lower()]};base64,{b64}")
     return uris
 
 
