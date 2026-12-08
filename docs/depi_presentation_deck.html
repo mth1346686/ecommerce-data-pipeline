@@ -748,6 +748,7 @@
     }
 
     function exitFullscreenMode() {
+      resetZoom(false);
       if (document.fullscreenElement) {
         inNativeFs = false;
         document.exitFullscreen().catch(() => {});
@@ -822,7 +823,7 @@
     }
 
     viewport.addEventListener('wheel', (e) => {
-      if (document.getElementById('endModal').classList.contains('open')) return;
+      if (!stageWrap.classList.contains('pseudo-fs') || document.getElementById('endModal').classList.contains('open')) return;
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.14 : 0.87;
       zoomAt(zoom * factor, e.clientX, e.clientY);
@@ -874,7 +875,7 @@
 
     viewport.addEventListener('touchstart', (e) => {
       if (e.target.closest('.zoom-pill') || e.target.closest('button')) return;
-      if (e.touches.length === 2) {
+      if (e.touches.length === 2 && stageWrap.classList.contains('pseudo-fs')) {
         touchMode = 'pinch';
         tMoved = true;
         const t1 = e.touches[0], t2 = e.touches[1];
