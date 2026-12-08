@@ -210,9 +210,10 @@
       image-rendering: high-quality;
       transition: box-shadow 0.5s ease, border-color 0.5s ease;
     }
-    .slide-img.anim-right { animation: slideFromRight 0.38s cubic-bezier(0.22, 1, 0.36, 1) both, livingFloat 9s ease-in-out 0.38s infinite; }
-    .slide-img.anim-left  { animation: slideFromLeft 0.38s cubic-bezier(0.22, 1, 0.36, 1) both, livingFloat 9s ease-in-out 0.38s infinite; }
-    .slide-img.anim-zoom  { animation: zoomFadeIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) both, livingFloat 9s ease-in-out 0.45s infinite; }
+    .slide-img.anim-right { animation: slideFromRight 0.44s cubic-bezier(0.22, 1, 0.36, 1) both, livingFloat 9s ease-in-out 0.44s infinite; }
+    .slide-img.anim-left  { animation: slideFromLeft 0.44s cubic-bezier(0.22, 1, 0.36, 1) both, livingFloat 9s ease-in-out 0.44s infinite; }
+    .slide-img.anim-zoom  { animation: zoomFadeIn 0.52s cubic-bezier(0.22, 1, 0.36, 1) both, livingFloat 9s ease-in-out 0.52s infinite; }
+    .slide-img.anim-jump  { animation: flip3dIn 0.50s cubic-bezier(0.22, 1, 0.36, 1) both, livingFloat 9s ease-in-out 0.50s infinite; }
 
     /* PURE SLIDESHOW FULLSCREEN MODE: hide ALL external UI, headers, sidebars, and controls */
     .stage-wrap.pseudo-fs {
@@ -247,9 +248,10 @@
       border: none;
       box-shadow: none;
     }
-    .stage-wrap.pseudo-fs .slide-img.anim-right { animation: slideFromRight 0.36s cubic-bezier(0.22, 1, 0.36, 1) both; }
-    .stage-wrap.pseudo-fs .slide-img.anim-left  { animation: slideFromLeft 0.36s cubic-bezier(0.22, 1, 0.36, 1) both; }
-    .stage-wrap.pseudo-fs .slide-img.anim-zoom  { animation: zoomFadeIn 0.42s cubic-bezier(0.22, 1, 0.36, 1) both; }
+    .stage-wrap.pseudo-fs .slide-img.anim-right { animation: slideFromRight 0.42s cubic-bezier(0.22, 1, 0.36, 1) both; }
+    .stage-wrap.pseudo-fs .slide-img.anim-left  { animation: slideFromLeft 0.42s cubic-bezier(0.22, 1, 0.36, 1) both; }
+    .stage-wrap.pseudo-fs .slide-img.anim-zoom  { animation: zoomFadeIn 0.50s cubic-bezier(0.22, 1, 0.36, 1) both; }
+    .stage-wrap.pseudo-fs .slide-img.anim-jump  { animation: flip3dIn 0.48s cubic-bezier(0.22, 1, 0.36, 1) both; }
 
     /* F5: Ghost Hover HUD (appears ONLY in Fullscreen when hovering bottom edge) */
     .ghost-hud-zone {
@@ -387,16 +389,20 @@
     .stage-wrap.laser-mode .slide-viewport { cursor: none; }
 
     @keyframes slideFromRight {
-      0% { opacity: 0; transform: translateX(34px) scale(0.98); }
-      100% { opacity: 1; transform: translateX(0) scale(1); }
+      0% { opacity: 0; transform: translateX(48px) scale(0.97); filter: blur(4px); }
+      100% { opacity: 1; transform: translateX(0) scale(1); filter: blur(0); }
     }
     @keyframes slideFromLeft {
-      0% { opacity: 0; transform: translateX(-34px) scale(0.98); }
-      100% { opacity: 1; transform: translateX(0) scale(1); }
+      0% { opacity: 0; transform: translateX(-48px) scale(0.97); filter: blur(4px); }
+      100% { opacity: 1; transform: translateX(0) scale(1); filter: blur(0); }
     }
     @keyframes zoomFadeIn {
-      0% { opacity: 0; transform: scale(0.94); }
-      100% { opacity: 1; transform: scale(1); }
+      0% { opacity: 0; transform: scale(0.93); filter: blur(6px); }
+      100% { opacity: 1; transform: scale(1); filter: blur(0); }
+    }
+    @keyframes flip3dIn {
+      0% { opacity: 0; transform: perspective(1400px) rotateY(10deg) scale(0.94); filter: blur(4px); }
+      100% { opacity: 1; transform: perspective(1400px) rotateY(0deg) scale(1); filter: blur(0); }
     }
     @keyframes livingFloat {
       0%, 100% { transform: scale(1); }
@@ -670,11 +676,13 @@
       sbList.children[current].classList.add('active');
       sbList.children[current].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 
-      // F3: Directional & context-aware transition
-      slideImg.classList.remove('anim-right', 'anim-left', 'anim-zoom');
+      // F3: Smart Chapter-Aware Transition (Zoom+Focus on intro/finale, 3D Flip on sidebar jump, Keynote Push+Focus on next/prev)
+      slideImg.classList.remove('anim-right', 'anim-left', 'anim-zoom', 'anim-jump');
       void slideImg.offsetWidth;
-      if (current === 0 || current === SLIDES_SRC.length - 1 || Math.abs(current - prev) > 1) {
+      if (current === 0 || current === SLIDES_SRC.length - 1) {
         slideImg.classList.add('anim-zoom');
+      } else if (Math.abs(current - prev) > 1) {
+        slideImg.classList.add('anim-jump');
       } else if (current > prev) {
         slideImg.classList.add('anim-right');
       } else {
