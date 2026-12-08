@@ -7,7 +7,15 @@
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap');
 
-    * { box-sizing: border-box; margin: 0; padding: 0; }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -moz-user-select: none;
+      -webkit-user-drag: none;
+    }
 
     html, body {
       width: 100%;
@@ -476,7 +484,7 @@
         <div class="edge-zone right" onclick="tryAdvance()" title="Next Slide"><div class="edge-arrow">›</div></div>
 
         <div class="slide-frame" id="slideFrame">
-          <img id="slideImg" class="slide-img anim-zoom" alt="Presentation Slide" />
+          <img id="slideImg" class="slide-img anim-zoom" alt="Presentation Slide" draggable="false" />
           <button id="homeFloatBtn" class="home-float-btn" onclick="returnToSignIn()">🏠 Return to Sign In / Home</button>
         </div>
       </div>
@@ -873,9 +881,13 @@
         }, 220);
       }
     });
+    viewport.addEventListener('selectstart', (e) => e.preventDefault());
+    viewport.addEventListener('dragstart', (e) => e.preventDefault());
     viewport.addEventListener('dblclick', (e) => {
       if (e.button !== 0 || e.target.closest('.edge-zone') || e.target.closest('button') || e.target.closest('.zoom-pill')) return;
       if (document.getElementById('endModal').classList.contains('open')) return;
+      e.preventDefault();
+      try { window.getSelection()?.removeAllRanges(); } catch (err) {}
       if (singleClickTimer) {
         clearTimeout(singleClickTimer);
         singleClickTimer = null;
