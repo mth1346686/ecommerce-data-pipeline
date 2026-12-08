@@ -221,13 +221,6 @@ def render_login_screen():
             else if (t.closest('.st-key-login_road_btn')) label = 'Loading Project Documentation...';
             if (!label) return;
 
-            const form = pDoc.querySelector('[data-testid="stForm"]');
-            if (form) form.style.setProperty('display', 'none', 'important');
-            const pBtn = pDoc.querySelector('.st-key-login_pres_btn');
-            const rBtn = pDoc.querySelector('.st-key-login_road_btn');
-            if (pBtn) pBtn.style.setProperty('display', 'none', 'important');
-            if (rBtn) rBtn.style.setProperty('display', 'none', 'important');
-
             if (!pDoc.getElementById('instantDocLoader')) {
               const div = pDoc.createElement('div');
               div.id = 'instantDocLoader';
@@ -238,9 +231,18 @@ def render_login_screen():
                 '<style>@keyframes spinDocFast{to{transform:rotate(360deg);}}</style>';
               pDoc.body.appendChild(div);
             }
+
+            // Defer hiding the clicked button until after React processes the click event
+            setTimeout(() => {
+              const form = pDoc.querySelector('[data-testid="stForm"]');
+              if (form) form.style.setProperty('display', 'none', 'important');
+              const pBtn = pDoc.querySelector('.st-key-login_pres_btn');
+              const rBtn = pDoc.querySelector('.st-key-login_road_btn');
+              if (pBtn) pBtn.style.setProperty('display', 'none', 'important');
+              if (rBtn) rBtn.style.setProperty('display', 'none', 'important');
+            }, 60);
           };
 
-          pDoc.addEventListener('pointerdown', pDoc.__docLoaderHandler, true);
           pDoc.addEventListener('click', pDoc.__docLoaderHandler, true);
         } catch (e) {}
       })();
