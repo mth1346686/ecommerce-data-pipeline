@@ -844,7 +844,7 @@
       zoomAt(zoom * factor, e.clientX, e.clientY);
     }, { passive: false });
 
-    let dragStartX = null, dragStartY = null, origPanX = 0, origPanY = 0, dragMoved = false;
+    let dragStartX = null, dragStartY = null, origPanX = 0, origPanY = 0, dragMoved = false, lastZoomResetAt = 0;
     viewport.addEventListener('mousedown', (e) => {
       if (e.button !== 0 || e.target.closest('.edge-zone') || e.target.closest('button') || e.target.closest('.zoom-pill')) return;
       dragStartX = e.clientX;
@@ -869,11 +869,16 @@
       if (dragStartX === null) return;
       const dx = e.clientX - dragStartX;
       dragStartX = null;
-      // When zoomed: quick left-click resets to 100%; drag only pans
+      // When zoomed: quick left-click resets to 100% (with dblclick cooldown); drag only pans
       if (zoom > 1.01) {
-        if (!dragMoved && e.button === 0) resetZoom(true);
+        if (!dragMoved && e.button === 0) {
+          lastZoomResetAt = Date.now();
+          resetZoom(true);
+        }
         return;
       }
+      // Ignore the 2nd click of a double-click that just reset zoom
+      if (Date.now() - lastZoomResetAt < 380) return;
       if (dx < -60) { tryAdvance(); return; }
       if (dx > 60) { goSlide(current - 1); return; }
       // At 100% in Fullscreen: left-click advances immediately (left 25% goes back, right 75% goes next)
@@ -890,6 +895,11 @@
       if (document.getElementById('endModal').classList.contains('open')) return;
       e.preventDefault();
       try { window.getSelection()?.removeAllRanges(); } catch (err) {}
+      if (zoom > 1.01) {
+        lastZoomResetAt = Date.now();
+        resetZoom(true);
+        return;
+      }
       if (!stageWrap.classList.contains('pseudo-fs') && !document.fullscreenElement) {
         enterFullscreenMode(true);
       }
