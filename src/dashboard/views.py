@@ -399,7 +399,14 @@ def render_charts_grid(filtered_df: pd.DataFrame, spark_accent: str, plotly_them
     geo_col, batch_col = st.columns([1.2, 1.0])
     with geo_col:
         with st.container(border=True):
-            st.markdown("<p class='chart-card-title'>🌍 Top Cities by Realized Revenue (DimLocation)</p>", unsafe_allow_html=True)
+            gh_col, gb_col = st.columns([6.8, 5.2])
+            with gh_col:
+                st.markdown("<p class='chart-card-title'>🌍 Top Cities by Realized Revenue (DimLocation)</p>", unsafe_allow_html=True)
+            with gb_col:
+                st.markdown("<div class='chart-deepdive-btn'>", unsafe_allow_html=True)
+                if st.button("🔍 Deep Dive", key="btn_deep_top_cities", help="Deep Dive Top Cities by Realized Revenue", width="stretch"):
+                    chart_deep_dive_modal("top_cities", loc_df if loc_df is not None else pd.DataFrame())
+                st.markdown("</div>", unsafe_allow_html=True)
             if loc_df is not None and not loc_df.empty:
                 top_cities = loc_df.head(10).sort_values("realized_revenue", ascending=True)
                 fig_loc = go.Figure(go.Bar(

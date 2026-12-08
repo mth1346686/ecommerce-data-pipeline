@@ -306,45 +306,122 @@ def chart_deep_dive_modal(chart_id: str, df: pd.DataFrame):
 
     with left_pane:
         st.markdown(f"<h4 style='font-family: Orbitron; font-size: 1rem; color: {controls_title_color}; margin-bottom: 0.5rem; font-weight: 800;'>⚡ Slice Controls</h4>", unsafe_allow_html=True)
-        
-        # Metric Selector
-        metric_choice = st.radio(
-            "Primary Metric",
-            options=["Revenue ($)", "Orders Count (#)", "Units Sold (#)"],
-            index=0
-        )
-        metric_map = {
-            "Revenue ($)": ("gross_revenue", "Revenue", "$"),
-            "Orders Count (#)": ("orders_count", "Orders", ""),
-            "Units Sold (#)": ("items_sold", "Units", "")
-        }
-        metric_col, metric_label, metric_prefix = metric_map[metric_choice]
 
-        # Contextual Category Filter
-        cats = sorted(df['category'].dropna().unique().tolist())
-        selected_modal_cats = st.multiselect(
-            "Filter Categories",
-            options=cats,
-            default=cats[:min(len(cats), 6)]
-        )
+        if chart_id == "top_cities":
+            city_metric_choice = st.radio(
+                "City Metric",
+                options=["Realized Revenue (EGP)", "Orders Count (#)", "Realized Units (#)"],
+                index=0,
+                key="dd_city_metric"
+            )
+            city_metric_map = {
+                "Realized Revenue (EGP)": ("realized_revenue", "Revenue", "EGP ", ",.2f"),
+                "Orders Count (#)": ("orders_count", "Orders", "", ","),
+                "Realized Units (#)": ("realized_units", "Units", "", ","),
+            }
+            c_col, c_label, c_prefix, c_fmt = city_metric_map[city_metric_choice]
+            all_cities = sorted(df['city'].dropna().unique().tolist()) if (df is not None and not df.empty and 'city' in df.columns) else []
+            top_n_choice = st.radio(
+                "Top Cities Shown",
+                options=[5, 10, 15],
+                index=1,
+                horizontal=True,
+                key="dd_city_top_n"
+            )
+            selected_cities = st.multiselect(
+                "Filter Cities",
+                options=all_cities,
+                default=all_cities,
+                key="dd_city_filter"
+            )
+            city_slice = df[df['city'].isin(selected_cities)].copy() if (all_cities and selected_cities) else (df.copy() if df is not None else pd.DataFrame())
+            if not city_slice.empty:
+                city_slice = city_slice.sort_values(c_col, ascending=False).head(top_n_choice)
 
-        modal_slice = df[df['category'].isin(selected_modal_cats)] if selected_modal_cats else df
+            st.markdown("<br>", unsafe_allow_html=True)
+            st.download_button(
+                label="📥 Export Slice (CSV)",
+                data=city_slice.to_csv(index=False).encode('utf-8'),
+                file_name=f"deep_dive_{chart_id}_{datetime.utcnow().strftime('%Y%m%d_%H%M')}.csv",
+                mime="text/csv",
+                width="stretch",
+                key=f"btn_dl_csv_{chart_id}"
+            )
 
-        st.markdown("<br>", unsafe_allow_html=True)
-        csv_data = modal_slice.to_csv(index=False).encode('utf-8')
-        st.download_button(
-            label="📥 Export Slice (CSV)",
-            data=csv_data,
-            file_name=f"deep_dive_{chart_id}_{datetime.utcnow().strftime('%Y%m%d_%H%M')}.csv",
-            mime="text/csv",
-            width="stretch",
-            key=f"btn_dl_csv_{chart_id}"
-        )
+        elif chart_id == "batch_ledger":
+            from data import get_pipeline_signal_mtime, get_live_db_watermark, load_incremental_batches, get_pipeline_metadata
+            run_id = st.session_state.get("selected_run_id", "store_v1")
+            sig = f"{get_pipeline_signal_mtime()}|{get_live_db_watermark(run_id)}"
+            b_df = load_incremental_batches(sig, run_id=run_id)
+            b_meta = get_pipeline_metadata(sig, run_id=run_id)
+
+            source_filter = st.radio(
+                "Pipeline Source",
+                options=["All Sources", "Airflow", "Kafka"],
+                index=0,
+                key="dd_batch_source"
+            )
+            if b_df is not None and not b_df.empty and 'source_pipeline' in b_df.columns:
+                if source_filter == "Kafka":
+                    batch_slice = b_df[b_df['source_pipeline'].str.contains('Kafka', case=False, na=False)].copy()
+                elif source_filter == "Airflow":
+                    batch_slice = b_df[~b_df['source_pipeline'].str.contains('Kafka', case=False, na=False)].copy()
+                else:
+                    batch_slice = b_df.copy()
+            else:
+                batch_slice = b_df.copy() if b_df is not None else pd.DataFrame()
+
+            st.markdown("<br>", unsafe_allow_html=True)
+            st.download_button(
+                label="📥 Export Slice (CSV)",
+                data=batch_slice.to_csv(index=False).encode('utf-8'),
+                file_name=f"deep_dive_{chart_id}_{datetime.utcnow().strftime('%Y%m%d_%H%M')}.csv",
+                mime="text/csv",
+                width="stretch",
+                key=f"btn_dl_csv_{chart_id}"
+            )
+
+        else:
+            default_metric_idx = 1 if chart_id in ("order_status", "payment_method") else 0
+            metric_radio_label = "Breakdown Metric" if chart_id in ("order_status", "payment_method") else "Primary Metric"
+            metric_choice = st.radio(
+                metric_radio_label,
+                options=["Revenue ($)", "Orders Count (#)", "Units Sold (#)"],
+                index=default_metric_idx,
+                key=f"dd_metric_{chart_id}"
+            )
+            metric_map = {
+                "Revenue ($)": ("gross_revenue", "Revenue", "$", ",.2f"),
+                "Orders Count (#)": ("orders_count", "Orders", "", ","),
+                "Units Sold (#)": ("items_sold", "Units", "", ",")
+            }
+            metric_col, metric_label, metric_prefix, metric_fmt = metric_map[metric_choice]
+
+            cats = sorted(df['category'].dropna().unique().tolist())
+            selected_modal_cats = st.multiselect(
+                "Filter Categories",
+                options=cats,
+                default=cats[:min(len(cats), 6)],
+                key=f"dd_cats_{chart_id}"
+            )
+
+            modal_slice = df[df['category'].isin(selected_modal_cats)] if selected_modal_cats else df
+
+            st.markdown("<br>", unsafe_allow_html=True)
+            csv_data = modal_slice.to_csv(index=False).encode('utf-8')
+            st.download_button(
+                label="📥 Export Slice (CSV)",
+                data=csv_data,
+                file_name=f"deep_dive_{chart_id}_{datetime.utcnow().strftime('%Y%m%d_%H%M')}.csv",
+                mime="text/csv",
+                width="stretch",
+                key=f"btn_dl_csv_{chart_id}"
+            )
 
     with right_pane:
         if chart_id == "daily_trend":
             trend_title_color = "#0F172A" if is_light else "#38BDF8"
-            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {trend_title_color}; font-weight: 800;'>📈 Daily Sales & Orders Trajectory</h3>", unsafe_allow_html=True)
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {trend_title_color}; font-weight: 800;'>📈 Daily {metric_label} Trajectory</h3>", unsafe_allow_html=True)
             daily = modal_slice.groupby(modal_slice['full_date'].dt.floor('D')).agg(
                 Revenue=('gross_revenue', 'sum'),
                 Orders=('orders_count', 'sum'),
@@ -353,32 +430,36 @@ def chart_deep_dive_modal(chart_id: str, df: pd.DataFrame):
 
             line_color = '#0284C7' if is_light else '#00F0FF'
             fill_color = 'rgba(2, 132, 199, 0.12)' if is_light else 'rgba(0, 240, 255, 0.1)'
-            orders_color = '#7C3AED' if is_light else '#A855F7'
+            sec_color = '#7C3AED' if is_light else '#A855F7'
+            sec_label = 'Revenue ($)' if metric_label == 'Orders' else 'Orders'
+            sec_col = 'Revenue' if metric_label == 'Orders' else 'Orders'
+            sec_prefix = '$' if sec_col == 'Revenue' else ''
+            sec_fmt = ',.2f' if sec_col == 'Revenue' else ','
 
             fig = go.Figure()
             fig.add_trace(go.Scatter(
-                x=daily['full_date'], y=daily['Revenue'],
-                name='Revenue ($)', mode='lines',
+                x=daily['full_date'], y=daily[metric_label],
+                name=f"{metric_label} ({metric_prefix.strip() or '#'})", mode='lines',
                 line=dict(color=line_color, width=3, shape='spline'),
                 fill='tozeroy', fillcolor=fill_color,
-                hovertemplate=f"<b>%{{x}}</b><br><span style='color:{line_color};'>● Revenue:</span> $%{{y:,.2f}}<extra></extra>"
+                hovertemplate=f"<b>%{{x}}</b><br><span style='color:{line_color};'>● {metric_label}:</span> {metric_prefix}%{{y:{metric_fmt}}}<extra></extra>"
             ))
             fig.add_trace(go.Scatter(
-                x=daily['full_date'], y=daily['Orders'],
-                name='Orders', mode='lines', yaxis='y2',
-                line=dict(color=orders_color, width=2.5, shape='spline'),
-                hovertemplate=f"<b>%{{x}}</b><br><span style='color:{orders_color};'>● Orders:</span> %{{y:,}}<extra></extra>"
+                x=daily['full_date'], y=daily[sec_col],
+                name=sec_label, mode='lines', yaxis='y2',
+                line=dict(color=sec_color, width=2.5, shape='spline'),
+                hovertemplate=f"<b>%{{x}}</b><br><span style='color:{sec_color};'>● {sec_col}:</span> {sec_prefix}%{{y:{sec_fmt}}}<extra></extra>"
             ))
             fig.update_layout(
                 paper_bgcolor=pt['paper_bgcolor'], plot_bgcolor=pt['plot_bgcolor'],
                 font=dict(family='Inter', color=axis_font_color, weight="bold" if is_light else "normal"),
                 transition=pt['transition'],
                 xaxis=dict(showgrid=True, gridcolor=pt['grid_color'], tickfont=axis_tick_font, automargin=True),
-                yaxis=dict(showgrid=True, gridcolor=pt['grid_color'], tickprefix="$", tickfont=axis_tick_font, automargin=True),
+                yaxis=dict(showgrid=True, gridcolor=pt['grid_color'], tickprefix=metric_prefix, title=dict(text=metric_label, font=dict(color=line_color, size=12, family="Inter", weight="bold")), tickfont=axis_tick_font, automargin=True),
                 yaxis2=dict(
-                    overlaying='y', side='right', showgrid=False,
-                    title=dict(text="Orders", font=dict(color=orders_color, size=12, family="Inter", weight="bold")),
-                    tickfont=dict(color=orders_color, size=11, family="Inter", weight="bold" if is_light else "normal"),
+                    overlaying='y', side='right', showgrid=False, tickprefix=sec_prefix,
+                    title=dict(text=sec_col, font=dict(color=sec_color, size=12, family="Inter", weight="bold")),
+                    tickfont=dict(color=sec_color, size=11, family="Inter", weight="bold" if is_light else "normal"),
                     automargin=True
                 ),
                 legend=dict(
@@ -398,25 +479,24 @@ def chart_deep_dive_modal(chart_id: str, df: pd.DataFrame):
 
         elif chart_id == "category_perf":
             cat_title_color = "#0F172A" if is_light else "#7928CA"
-            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {cat_title_color}; font-weight: 800;'>🏆 Category Performance & Volume Share</h3>", unsafe_allow_html=True)
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {cat_title_color}; font-weight: 800;'>🏆 Category Performance & Volume Share ({metric_label})</h3>", unsafe_allow_html=True)
             cat_data = modal_slice.groupby('category').agg(
                 Revenue=('gross_revenue', 'sum'),
                 Units=('items_sold', 'sum'),
                 Orders=('orders_count', 'sum')
-            ).sort_values(by=metric_col.replace('gross_revenue', 'Revenue').replace('orders_count', 'Orders').replace('items_sold', 'Units'), ascending=True).reset_index()
+            ).sort_values(by=metric_label, ascending=True).reset_index()
 
-            target_val = metric_col.replace('gross_revenue', 'Revenue').replace('orders_count', 'Orders').replace('items_sold', 'Units')
             cat_colorscale = [[0, '#0284C7'], [0.5, '#0369A1'], [1, '#0F172A']] if is_light else [[0, '#7928CA'], [0.5, '#00B4D8'], [1, '#00F0FF']]
             fig = go.Figure(go.Bar(
-                x=cat_data[target_val],
+                x=cat_data[metric_label],
                 y=cat_data['category'],
                 orientation='h',
                 marker=dict(
-                    color=cat_data[target_val],
+                    color=cat_data[metric_label],
                     colorscale=cat_colorscale,
                     line=dict(color='rgba(2, 132, 199, 0.6)' if is_light else 'rgba(0, 240, 255, 0.4)', width=1)
                 ),
-                hovertemplate=f"<b>%{{y}}</b><br>{metric_label}: {metric_prefix}%{{x:,.2f}}<extra></extra>"
+                hovertemplate=f"<b>%{{y}}</b><br>{metric_label}: {metric_prefix}%{{x:{metric_fmt}}}<extra></extra>"
             ))
             fig.update_layout(
                 paper_bgcolor=pt['paper_bgcolor'], plot_bgcolor=pt['plot_bgcolor'],
@@ -433,18 +513,22 @@ def chart_deep_dive_modal(chart_id: str, df: pd.DataFrame):
 
         elif chart_id == "order_status":
             st_title_color = "#0F172A" if is_light else "#38BDF8"
-            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {st_title_color}; font-weight: 800;'>📦 Fulfillment & Cancellation Breakdown</h3>", unsafe_allow_html=True)
-            status_df = modal_slice.groupby('order_status')['orders_count'].sum().reset_index()
-            status_colors = {'Delivered': '#10B981', 'Cancelled': '#EF4444', 'Returned': '#F59E0B'}
-            
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {st_title_color}; font-weight: 800;'>📦 Fulfillment & Cancellation Breakdown ({metric_label})</h3>", unsafe_allow_html=True)
+            status_df = modal_slice.groupby('order_status').agg(
+                Revenue=('gross_revenue', 'sum'),
+                Orders=('orders_count', 'sum'),
+                Units=('items_sold', 'sum')
+            ).sort_values(by=metric_label, ascending=False).reset_index()
+            status_colors = {'Delivered': '#10B981', 'completed': '#10B981', 'Cancelled': '#EF4444', 'cancelled': '#EF4444', 'Returned': '#F59E0B', 'payment_failed': '#F59E0B'}
+
             fig = go.Figure(go.Pie(
                 labels=status_df['order_status'],
-                values=status_df['orders_count'],
+                values=status_df[metric_label],
                 hole=0.6,
                 marker=dict(colors=[status_colors.get(s, '#0284C7' if is_light else '#38BDF8') for s in status_df['order_status']]),
                 textinfo='label+percent',
                 textfont=dict(color="#0F172A" if is_light else "#FFFFFF", family="Inter", size=12, weight="bold"),
-                hovertemplate="<b>%{label}</b><br>Orders: %{value:,} (%{percent})<extra></extra>"
+                hovertemplate=f"<b>%{{label}}</b><br>{metric_label}: {metric_prefix}%{{value:{metric_fmt}}} (%{{percent}})<extra></extra>"
             ))
             fig.update_layout(
                 paper_bgcolor=pt['paper_bgcolor'], plot_bgcolor=pt['plot_bgcolor'],
@@ -465,18 +549,22 @@ def chart_deep_dive_modal(chart_id: str, df: pd.DataFrame):
 
         elif chart_id == "payment_method":
             pay_title_color = "#0F172A" if is_light else "#EC4899"
-            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {pay_title_color}; font-weight: 800;'>💳 Payment Gateway Distribution</h3>", unsafe_allow_html=True)
-            pay_df = modal_slice.groupby('payment_method')['orders_count'].sum().reset_index()
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {pay_title_color}; font-weight: 800;'>💳 Payment Gateway Distribution ({metric_label})</h3>", unsafe_allow_html=True)
+            pay_df = modal_slice.groupby('payment_method').agg(
+                Revenue=('gross_revenue', 'sum'),
+                Orders=('orders_count', 'sum'),
+                Units=('items_sold', 'sum')
+            ).sort_values(by=metric_label, ascending=False).reset_index()
             pie_palette = ['#0284C7', '#4338CA', '#06B6D4', '#DB2777', '#10B981'] if is_light else ['#00F0FF', '#7928CA', '#38BDF8', '#EC4899', '#10B981']
             fig_pay = go.Figure(go.Pie(
                 labels=pay_df['payment_method'],
-                values=pay_df['orders_count'],
+                values=pay_df[metric_label],
                 hole=0.6,
                 rotation=90,
                 marker=dict(colors=pie_palette),
                 textinfo='label+percent',
                 textfont=dict(color="#0F172A" if is_light else "#FFFFFF", family="Inter", size=12, weight="bold"),
-                hovertemplate="<b>%{label}</b><br>Orders: %{value:,} (%{percent})<extra></extra>"
+                hovertemplate=f"<b>%{{label}}</b><br>{metric_label}: {metric_prefix}%{{value:{metric_fmt}}} (%{{percent}})<extra></extra>"
             ))
             fig_pay.update_layout(
                 paper_bgcolor=pt['paper_bgcolor'], plot_bgcolor=pt['plot_bgcolor'],
@@ -497,27 +585,31 @@ def chart_deep_dive_modal(chart_id: str, df: pd.DataFrame):
 
         elif chart_id == "day_of_week":
             dow_title_color = "#0F172A" if is_light else "#00F0FF"
-            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {dow_title_color}; font-weight: 800;'>📅 Day-of-Week Purchasing Velocity</h3>", unsafe_allow_html=True)
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {dow_title_color}; font-weight: 800;'>📅 Day-of-Week Purchasing Velocity ({metric_label})</h3>", unsafe_allow_html=True)
             days_order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-            dow_df = modal_slice.groupby('day_name')['gross_revenue'].sum().reindex(days_order).fillna(0.0).reset_index()
-            dow_df.columns = ['Day', 'Revenue']
+            dow_df = modal_slice.groupby('day_name').agg(
+                Revenue=('gross_revenue', 'sum'),
+                Orders=('orders_count', 'sum'),
+                Units=('items_sold', 'sum')
+            ).reindex(days_order).fillna(0).reset_index()
+            dow_df = dow_df.rename(columns={'day_name': 'Day'})
 
-            max_rev = dow_df['Revenue'].max()
+            max_val = dow_df[metric_label].max()
             peak_c = '#0284C7' if is_light else '#00F0FF'
             muted_c = '#CBD5E1' if is_light else 'rgba(0, 240, 255, 0.35)'
-            colors_list = [peak_c if r == max_rev else muted_c for r in dow_df['Revenue']]
+            colors_list = [peak_c if r == max_val else muted_c for r in dow_df[metric_label]]
 
             fig = go.Figure(go.Bar(
-                x=dow_df['Day'], y=dow_df['Revenue'],
+                x=dow_df['Day'], y=dow_df[metric_label],
                 marker=dict(color=colors_list, line=dict(color=peak_c, width=1)),
-                hovertemplate="<b>%{x}</b><br>Revenue: $%{y:,.2f}<extra></extra>"
+                hovertemplate=f"<b>%{{x}}</b><br>{metric_label}: {metric_prefix}%{{y:{metric_fmt}}}<extra></extra>"
             ))
             fig.update_layout(
                 paper_bgcolor=pt['paper_bgcolor'], plot_bgcolor=pt['plot_bgcolor'],
                 font=dict(family='Inter', color=axis_font_color, weight="bold"),
                 transition=pt['transition'],
                 xaxis=dict(showgrid=False, title=dict(text="Day of Week", font=dict(color=axis_font_color, family="Inter", size=12, weight="bold"), standoff=22), tickfont=axis_tick_font, automargin=True),
-                yaxis=dict(showgrid=True, gridcolor=pt['grid_color'], tickprefix="$", title=dict(text="Revenue ($)", font=dict(color=axis_font_color, family="Inter", size=12, weight="bold"), standoff=16), tickfont=axis_tick_font, automargin=True),
+                yaxis=dict(showgrid=True, gridcolor=pt['grid_color'], tickprefix=metric_prefix, title=dict(text=metric_choice, font=dict(color=axis_font_color, family="Inter", size=12, weight="bold"), standoff=16), tickfont=axis_tick_font, automargin=True),
                 hoverlabel=dict(bgcolor=pt['hover_bg'], font=dict(color=pt['hover_font'])),
                 margin=dict(l=85, r=35, t=30, b=65), height=380
             )
@@ -525,17 +617,44 @@ def chart_deep_dive_modal(chart_id: str, df: pd.DataFrame):
             st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 6px; font-weight: 700;'>Active Slice Snapshot:</p>", unsafe_allow_html=True)
             render_slice_table(dow_df, is_light, height=160)
 
+        elif chart_id == "top_cities":
+            city_title_color = "#0F172A" if is_light else "#38BDF8"
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {city_title_color}; font-weight: 800;'>🌍 Top Cities by {c_label} (DimLocation)</h3>", unsafe_allow_html=True)
+            if not city_slice.empty:
+                plot_cities = city_slice.sort_values(c_col, ascending=True)
+                city_colorscale = [[0, '#0284C7'], [0.5, '#0369A1'], [1, '#0F172A']] if is_light else [[0, '#0EA5E9'], [0.5, '#38BDF8'], [1, '#00F0FF']]
+                fig_city = go.Figure(go.Bar(
+                    x=plot_cities[c_col],
+                    y=plot_cities['city'],
+                    orientation='h',
+                    marker=dict(
+                        color=plot_cities[c_col],
+                        colorscale=city_colorscale,
+                        line=dict(color='rgba(2, 132, 199, 0.6)' if is_light else 'rgba(0, 240, 255, 0.45)', width=1)
+                    ),
+                    hovertemplate=f"<b>%{{y}}</b><br>{c_label}: {c_prefix}%{{x:{c_fmt}}}<extra></extra>"
+                ))
+                fig_city.update_layout(
+                    paper_bgcolor=pt['paper_bgcolor'], plot_bgcolor=pt['plot_bgcolor'],
+                    font=dict(family='Inter', color=axis_font_color, weight="bold"),
+                    transition=pt['transition'],
+                    xaxis=dict(showgrid=True, gridcolor=pt['grid_color'], tickprefix=c_prefix, tickfont=axis_tick_font, automargin=True),
+                    yaxis=dict(showgrid=False, tickfont=axis_tick_font, automargin=True),
+                    hoverlabel=dict(bgcolor=pt['hover_bg'], bordercolor="rgba(2, 132, 199, 0.5)" if is_light else "rgba(0, 240, 255, 0.5)", font=dict(color=pt['hover_font'])),
+                    margin=dict(l=140, r=35, t=25, b=55), height=380
+                )
+                st.plotly_chart(fig_city, width="stretch", theme=None, config={"displayModeBar": False, "staticPlot": False})
+                st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 6px; font-weight: 700;'>Active Slice Snapshot:</p>", unsafe_allow_html=True)
+                render_slice_table(city_slice, is_light, height=160)
+            else:
+                st.info("No city records match the current selection.")
+
         elif chart_id == "batch_ledger":
-            from data import get_pipeline_signal_mtime, get_live_db_watermark, load_incremental_batches, get_pipeline_metadata
-            run_id = st.session_state.get("selected_run_id", "store_v1")
-            sig = f"{get_pipeline_signal_mtime()}|{get_live_db_watermark(run_id)}"
-            b_df = load_incremental_batches(sig, run_id=run_id)
-            b_meta = get_pipeline_metadata(sig, run_id=run_id)
             title_col = "#0F172A" if is_light else "#00F0FF"
             st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {title_col}; font-weight: 800;'>⚡ Airflow & Kafka Incremental Batch Ledger</h3>", unsafe_allow_html=True)
 
-            total_b = len(b_df) if b_df is not None else 0
-            kafka_b = int(b_df['source_pipeline'].str.contains('Kafka', na=False).sum()) if (b_df is not None and not b_df.empty) else 0
+            total_b = len(batch_slice) if batch_slice is not None else 0
+            kafka_b = int(batch_slice['source_pipeline'].str.contains('Kafka', case=False, na=False).sum()) if (batch_slice is not None and not batch_slice.empty and 'source_pipeline' in batch_slice.columns) else 0
             airflow_b = total_b - kafka_b
 
             c1, c2, c3, c4 = st.columns(4)
@@ -544,10 +663,10 @@ def chart_deep_dive_modal(chart_id: str, df: pd.DataFrame):
             c3.metric("Airflow Batches", f"{airflow_b:,}")
             c4.metric("Kafka Stream Batches", f"{kafka_b:,}")
 
-            if b_df is not None and not b_df.empty:
-                st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 8px; font-weight: 700;'>Committed Batches & Pipeline Source:</p>", unsafe_allow_html=True)
-                render_slice_table(b_df, is_light, height=300)
+            if batch_slice is not None and not batch_slice.empty:
+                st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 8px; font-weight: 700;'>Committed Batches ({source_filter}):</p>", unsafe_allow_html=True)
+                render_slice_table(batch_slice, is_light, height=300)
             else:
-                st.info("No incremental batches committed yet for this run.")
+                st.info("No incremental batches match the selected pipeline source.")
 
 
