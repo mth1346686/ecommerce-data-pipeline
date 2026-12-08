@@ -135,8 +135,10 @@
     /* Main Stage */
     .stage-wrap {
       flex: 1; display: flex; flex-direction: column; height: 100vh;
-      background: radial-gradient(circle at 15% 15%, rgba(0, 168, 232, 0.14) 0%, transparent 45%), #02152E;
+      --ambi-rgb: 0, 168, 232;
+      background: radial-gradient(circle at 50% 48%, rgba(var(--ambi-rgb), 0.24) 0%, rgba(var(--ambi-rgb), 0.08) 38%, transparent 68%), #02152E;
       position: relative; overflow: hidden;
+      transition: background 0.6s ease;
     }
 
     /* Top Controls Bar (immediately accessible at top in normal mode) */
@@ -192,13 +194,15 @@
     .slide-img {
       max-width: 100%; max-height: 100%; width: auto; height: auto;
       object-fit: contain; border-radius: 12px;
-      box-shadow: 0 20px 54px rgba(0, 0, 0, 0.58), 0 0 28px rgba(0, 168, 232, 0.24);
-      border: 1.5px solid rgba(0, 168, 232, 0.50);
-      animation: slideEnter3D 0.40s cubic-bezier(0.22, 1, 0.36, 1) both,
-                 livingFloat 9s ease-in-out 0.40s infinite;
+      box-shadow: 0 20px 54px rgba(0, 0, 0, 0.58), 0 0 34px rgba(var(--ambi-rgb, 0, 168, 232), 0.28);
+      border: 1.5px solid rgba(var(--ambi-rgb, 0, 168, 232), 0.55);
       pointer-events: none;
       will-change: transform, opacity;
+      transition: box-shadow 0.5s ease, border-color 0.5s ease;
     }
+    .slide-img.anim-right { animation: slideFromRight 0.38s cubic-bezier(0.22, 1, 0.36, 1) both, livingFloat 9s ease-in-out 0.38s infinite; }
+    .slide-img.anim-left  { animation: slideFromLeft 0.38s cubic-bezier(0.22, 1, 0.36, 1) both, livingFloat 9s ease-in-out 0.38s infinite; }
+    .slide-img.anim-zoom  { animation: zoomFadeIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) both, livingFloat 9s ease-in-out 0.45s infinite; }
 
     /* PURE SLIDESHOW FULLSCREEN MODE: hide ALL external UI, headers, sidebars, and controls */
     .stage-wrap.pseudo-fs {
@@ -232,12 +236,66 @@
       border-radius: 0;
       border: none;
       box-shadow: none;
-      animation: slideEnter3D 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    .stage-wrap.pseudo-fs .slide-img.anim-right { animation: slideFromRight 0.36s cubic-bezier(0.22, 1, 0.36, 1) both; }
+    .stage-wrap.pseudo-fs .slide-img.anim-left  { animation: slideFromLeft 0.36s cubic-bezier(0.22, 1, 0.36, 1) both; }
+    .stage-wrap.pseudo-fs .slide-img.anim-zoom  { animation: zoomFadeIn 0.42s cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+    /* F5: Ghost Hover HUD (appears ONLY in Fullscreen when hovering bottom edge) */
+    .ghost-hud-zone {
+      display: none;
+      position: fixed;
+      left: 0; right: 0; bottom: 0;
+      height: 68px;
+      z-index: 100001;
+      align-items: center;
+      justify-content: center;
+      pointer-events: auto;
+    }
+    .stage-wrap.pseudo-fs .ghost-hud-zone { display: flex; }
+    .ghost-hud {
+      display: inline-flex; align-items: center; gap: 10px;
+      padding: 7px 14px; border-radius: 999px;
+      background: rgba(3, 18, 41, 0.80);
+      border: 1px solid rgba(56, 189, 248, 0.42);
+      backdrop-filter: blur(10px);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+      opacity: 0; transform: translateY(12px);
+      transition: opacity 0.25s ease, transform 0.25s ease;
+      pointer-events: none;
+    }
+    .ghost-hud-zone:hover .ghost-hud,
+    .ghost-hud-zone.touch-show .ghost-hud {
+      opacity: 1; transform: translateY(0); pointer-events: auto;
+    }
+    .ghost-btn {
+      padding: 5px 11px; border-radius: 999px;
+      border: 1px solid rgba(56, 189, 248, 0.40);
+      background: rgba(0, 168, 232, 0.16);
+      color: #F8FAFC; font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+    .ghost-btn:hover { background: #00A8E8; color: #021229; }
+    .ghost-counter {
+      font-family: 'JetBrains Mono', monospace; font-size: 12px; font-weight: 700; color: #38BDF8; padding: 0 4px;
     }
 
-    @keyframes slideEnter3D {
-      0% { opacity: 0; transform: translateX(28px) scale(0.975); }
+    /* F7: Finale Confetti Canvas */
+    #confettiCanvas {
+      position: fixed; inset: 0; width: 100vw; height: 100vh;
+      pointer-events: none; z-index: 100002;
+    }
+
+    @keyframes slideFromRight {
+      0% { opacity: 0; transform: translateX(34px) scale(0.98); }
       100% { opacity: 1; transform: translateX(0) scale(1); }
+    }
+    @keyframes slideFromLeft {
+      0% { opacity: 0; transform: translateX(-34px) scale(0.98); }
+      100% { opacity: 1; transform: translateX(0) scale(1); }
+    }
+    @keyframes zoomFadeIn {
+      0% { opacity: 0; transform: scale(0.94); }
+      100% { opacity: 1; transform: scale(1); }
     }
     @keyframes livingFloat {
       0%, 100% { transform: scale(1); }
@@ -324,10 +382,22 @@
         <div class="edge-zone right" onclick="tryAdvance()" title="Next Slide"><div class="edge-arrow">›</div></div>
 
         <div class="slide-frame" id="slideFrame">
-          <img id="slideImg" class="slide-img" alt="Presentation Slide" />
+          <img id="slideImg" class="slide-img anim-zoom" alt="Presentation Slide" />
           <button id="homeFloatBtn" class="home-float-btn" onclick="returnToSignIn()">🏠 Return to Sign In / Home</button>
         </div>
       </div>
+
+      <!-- F5: Ghost Hover HUD in Fullscreen -->
+      <div class="ghost-hud-zone" id="ghostHudZone">
+        <div class="ghost-hud">
+          <button class="ghost-btn" onclick="event.stopPropagation(); goSlide(current - 1)">‹</button>
+          <span class="ghost-counter" id="ghostCounter">1 / 27</span>
+          <button class="ghost-btn" onclick="event.stopPropagation(); tryAdvance()">›</button>
+          <button class="ghost-btn" onclick="event.stopPropagation(); exitFullscreenMode()">✕ Exit</button>
+        </div>
+      </div>
+
+      <canvas id="confettiCanvas"></canvas>
 
       <div class="end-modal-overlay" id="endModal">
         <div class="end-modal-card">
@@ -403,23 +473,116 @@
 
     function toggleSidebar() { sidebar.classList.toggle('expanded'); }
 
+    const ghostCounter = document.getElementById('ghostCounter');
+    const ghostHudZone = document.getElementById('ghostHudZone');
+    const ambiCanvas = document.createElement('canvas');
+    ambiCanvas.width = 8;
+    ambiCanvas.height = 8;
+    const ambiCtx = ambiCanvas.getContext('2d', { willReadFrequently: true });
+    let confettiFiredForSlide = false;
+
+    function updateAmbilight() {
+      try {
+        if (!ambiCtx || !slideImg.complete || !slideImg.naturalWidth) return;
+        ambiCtx.drawImage(slideImg, 0, 0, 8, 8);
+        const data = ambiCtx.getImageData(0, 0, 8, 8).data;
+        let r = 0, g = 0, b = 0, n = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const lum = (data[i] + data[i + 1] + data[i + 2]) / 3;
+          if (lum > 35 && lum < 235) { r += data[i]; g += data[i + 1]; b += data[i + 2]; n++; }
+        }
+        if (n > 0) {
+          stageWrap.style.setProperty('--ambi-rgb', `${Math.round(r / n)}, ${Math.round(g / n)}, ${Math.round(b / n)}`);
+        }
+      } catch (e) {}
+    }
+
+    function launchFinaleConfetti() {
+      const cvs = document.getElementById('confettiCanvas');
+      if (!cvs) return;
+      const ctx = cvs.getContext('2d');
+      cvs.width = window.innerWidth;
+      cvs.height = window.innerHeight;
+      const palette = ['#00E5FF', '#A855F7', '#38BDF8', '#F59E0B', '#10B981'];
+      const pieces = Array.from({ length: 65 }, () => ({
+        x: Math.random() * cvs.width,
+        y: -20 - Math.random() * 140,
+        vx: (Math.random() - 0.5) * 3.2,
+        vy: 2.2 + Math.random() * 3.2,
+        size: 5 + Math.random() * 5,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 0.16,
+        color: palette[Math.floor(Math.random() * palette.length)],
+        alpha: 0.92,
+      }));
+      let frame = 0;
+      function tick() {
+        frame++;
+        ctx.clearRect(0, 0, cvs.width, cvs.height);
+        let alive = false;
+        for (const p of pieces) {
+          p.x += p.vx;
+          p.y += p.vy;
+          p.rot += p.vrot;
+          if (frame > 110) p.alpha = Math.max(0, p.alpha - 0.02);
+          if (p.alpha > 0 && p.y < cvs.height + 20) alive = true;
+          ctx.save();
+          ctx.globalAlpha = p.alpha;
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rot);
+          ctx.fillStyle = p.color;
+          ctx.fillRect(-p.size / 2, -p.size / 4, p.size, p.size * 0.55);
+          ctx.restore();
+        }
+        if (alive && frame < 200) requestAnimationFrame(tick);
+        else ctx.clearRect(0, 0, cvs.width, cvs.height);
+      }
+      requestAnimationFrame(tick);
+    }
+
+    let touchHudTimer = null;
+    if (ghostHudZone) {
+      ghostHudZone.addEventListener('touchstart', () => {
+        ghostHudZone.classList.add('touch-show');
+        clearTimeout(touchHudTimer);
+        touchHudTimer = setTimeout(() => ghostHudZone.classList.remove('touch-show'), 2800);
+      }, { passive: true });
+    }
+
     function goSlide(idx) {
       if (idx < 0 || idx >= SLIDES_SRC.length) return;
+      const prev = current;
       sbList.children[current].classList.remove('active');
       current = idx;
       sbList.children[current].classList.add('active');
       sbList.children[current].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 
-      slideImg.style.animation = 'none';
+      // F3: Directional & context-aware transition
+      slideImg.classList.remove('anim-right', 'anim-left', 'anim-zoom');
       void slideImg.offsetWidth;
-      slideImg.style.animation = '';
+      if (current === 0 || current === SLIDES_SRC.length - 1 || Math.abs(current - prev) > 1) {
+        slideImg.classList.add('anim-zoom');
+      } else if (current > prev) {
+        slideImg.classList.add('anim-right');
+      } else {
+        slideImg.classList.add('anim-left');
+      }
       slideImg.src = SLIDES_SRC[current];
 
       counter.textContent = `Slide ${current + 1} / ${SLIDES_SRC.length}`;
+      if (ghostCounter) ghostCounter.textContent = `${current + 1} / ${SLIDES_SRC.length}`;
       progress.style.width = `${((current + 1) / SLIDES_SRC.length) * 100}%`;
       prevBtn.disabled = current === 0;
       nextBtn.textContent = current === SLIDES_SRC.length - 1 ? 'Finish →' : 'Next →';
       homeFloatBtn.style.display = current === SLIDES_SRC.length - 1 ? 'inline-block' : 'none';
+
+      // F7: Finale Confetti on last slide
+      if (current === SLIDES_SRC.length - 1 && !confettiFiredForSlide) {
+        confettiFiredForSlide = true;
+        launchFinaleConfetti();
+      } else if (current !== SLIDES_SRC.length - 1) {
+        confettiFiredForSlide = false;
+      }
     }
 
     function tryAdvance() {
@@ -576,6 +739,7 @@
     slideImg.addEventListener('load', () => {
       deckLoader.classList.add('hidden');
       removeParentInstantLoader();
+      updateAmbilight();
     });
 
     if (window.innerWidth <= 768) sidebar.classList.remove('expanded');
