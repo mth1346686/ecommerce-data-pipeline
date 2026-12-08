@@ -169,6 +169,7 @@
     .slide-viewport {
       flex: 1; position: relative; overflow: hidden; display: flex;
       align-items: center; justify-content: center; padding: 14px 20px; cursor: grab;
+      touch-action: none;
     }
     .slide-viewport:active { cursor: grabbing; }
 
@@ -189,6 +190,8 @@
     .slide-frame {
       position: relative; width: 100%; height: 100%;
       display: flex; align-items: center; justify-content: center; overflow: hidden;
+      transform-origin: 0 0;
+      will-change: transform;
     }
 
     .slide-img {
@@ -285,6 +288,21 @@
       pointer-events: none; z-index: 100002;
     }
 
+    /* Z-C: Mini Zoom Badge (visible ONLY when zoomed > 100%) */
+    .zoom-pill {
+      display: none;
+      position: absolute; top: 14px; right: 16px; z-index: 40;
+      padding: 6px 12px; border-radius: 999px;
+      background: rgba(3, 18, 41, 0.84);
+      border: 1px solid rgba(56, 189, 248, 0.55);
+      color: #38BDF8; font-family: 'JetBrains Mono', monospace;
+      font-size: 11.5px; font-weight: 700; cursor: pointer;
+      backdrop-filter: blur(8px);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    }
+    .zoom-pill.visible { display: inline-flex; align-items: center; gap: 6px; }
+    .stage-wrap.is-zoomed .slide-viewport { cursor: move; }
+
     @keyframes slideFromRight {
       0% { opacity: 0; transform: translateX(34px) scale(0.98); }
       100% { opacity: 1; transform: translateX(0) scale(1); }
@@ -378,6 +396,7 @@
       </header>
 
       <div class="slide-viewport" id="slideViewport">
+        <div class="zoom-pill" id="zoomPill" onclick="event.stopPropagation(); resetZoom();">🔍 100% · Click to reset</div>
         <div class="edge-zone left" onclick="goSlide(current - 1)" title="Previous Slide"><div class="edge-arrow">‹</div></div>
         <div class="edge-zone right" onclick="tryAdvance()" title="Next Slide"><div class="edge-arrow">›</div></div>
 
@@ -551,6 +570,7 @@
 
     function goSlide(idx) {
       if (idx < 0 || idx >= SLIDES_SRC.length) return;
+      resetZoom(false);
       const prev = current;
       sbList.children[current].classList.remove('active');
       current = idx;
@@ -664,43 +684,183 @@
       }
     });
 
-    // Click navigation in pure fullscreen + drag/swipe in both modes
-    let dragStartX = null, dragMoved = false;
+    // Cursor-Centered Wheel Zoom, Drag-to-Pan, Smart Left-Click Reset & Touch Pinch/Pan
+    const slideFrame = document.getElementById('slideFrame');
+    const zoomPill = document.getElementById('zoomPill');
+    let zoom = 1.0, panX = 0, panY = 0;
+
+    function clampPan() {
+      if (zoom <= 1.01) { zoom = 1.0; panX = 0; panY = 0; return; }
+      const vw = viewport.clientWidth;
+      const vh = viewport.clientHeight;
+      const minX = vw - vw * zoom;
+      const minY = vh - vh * zoom;
+      panX = Math.min(0, Math.max(minX, panX));
+      panY = Math.min(0, Math.max(minY, panY));
+    }
+
+    function applyZoomTransform(smooth = false) {
+      slideFrame.style.transition = smooth ? 'transform 0.18s cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
+      slideFrame.style.transform = zoom <= 1.01 ? 'translate(0px, 0px) scale(1)' : `translate(${panX}px, ${panY}px) scale(${zoom})`;
+      const isZoomed = zoom > 1.01;
+      stageWrap.classList.toggle('is-zoomed', isZoomed);
+      if (zoomPill) {
+        zoomPill.classList.toggle('visible', isZoomed);
+        if (isZoomed) zoomPill.textContent = `🔍 ${Math.round(zoom * 100)}% · Click to reset`;
+      }
+    }
+
+    function resetZoom(smooth = true) {
+      zoom = 1.0;
+      panX = 0;
+      panY = 0;
+      applyZoomTransform(smooth);
+    }
+
+    function zoomAt(targetZoom, clientX, clientY) {
+      const nextZoom = Math.min(3.5, Math.max(1.0, Number(targetZoom.toFixed(3))));
+      if (nextZoom <= 1.01) {
+        resetZoom(true);
+        return;
+      }
+      const rect = viewport.getBoundingClientRect();
+      const vx = clientX - rect.left;
+      const vy = clientY - rect.top;
+      const worldX = (vx - panX) / zoom;
+      const worldY = (vy - panY) / zoom;
+      zoom = nextZoom;
+      panX = vx - worldX * zoom;
+      panY = vy - worldY * zoom;
+      clampPan();
+      applyZoomTransform(false);
+    }
+
+    viewport.addEventListener('wheel', (e) => {
+      if (document.getElementById('endModal').classList.contains('open')) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.14 : 0.87;
+      zoomAt(zoom * factor, e.clientX, e.clientY);
+    }, { passive: false });
+
+    let dragStartX = null, dragStartY = null, origPanX = 0, origPanY = 0, dragMoved = false;
     viewport.addEventListener('mousedown', (e) => {
-      if (e.target.closest('.edge-zone') || e.target.closest('button')) return;
+      if (e.button !== 0 || e.target.closest('.edge-zone') || e.target.closest('button') || e.target.closest('.zoom-pill')) return;
       dragStartX = e.clientX;
+      dragStartY = e.clientY;
+      origPanX = panX;
+      origPanY = panY;
       dragMoved = false;
     });
     window.addEventListener('mousemove', (e) => {
-      if (dragStartX !== null && Math.abs(e.clientX - dragStartX) > 10) dragMoved = true;
+      if (dragStartX === null) return;
+      const dx = e.clientX - dragStartX;
+      const dy = e.clientY - dragStartY;
+      if (Math.hypot(dx, dy) > 6) dragMoved = true;
+      if (zoom > 1.01 && dragMoved) {
+        panX = origPanX + dx;
+        panY = origPanY + dy;
+        clampPan();
+        applyZoomTransform(false);
+      }
     });
     window.addEventListener('mouseup', (e) => {
       if (dragStartX === null) return;
       const dx = e.clientX - dragStartX;
       dragStartX = null;
+      // When zoomed: quick left-click resets to 100%; drag only pans
+      if (zoom > 1.01) {
+        if (!dragMoved && e.button === 0) resetZoom(true);
+        return;
+      }
       if (dx < -60) { tryAdvance(); return; }
       if (dx > 60) { goSlide(current - 1); return; }
-      // Pure fullscreen click-to-advance (left 25% goes back, right 75% goes next)
-      if (!dragMoved && stageWrap.classList.contains('pseudo-fs') && !document.getElementById('endModal').classList.contains('open')) {
+      // At 100% in Fullscreen: left-click advances (left 25% goes back, right 75% goes next)
+      if (!dragMoved && e.button === 0 && stageWrap.classList.contains('pseudo-fs') && !document.getElementById('endModal').classList.contains('open')) {
         const rect = viewport.getBoundingClientRect();
         if (e.clientX - rect.left < rect.width * 0.25) goSlide(current - 1);
         else tryAdvance();
       }
     });
 
-    let touchStartX = null;
-    viewport.addEventListener('touchstart', (e) => { touchStartX = e.touches[0].clientX; }, { passive: true });
+    // Touch: 2-finger pinch-to-zoom, 1-finger pan when zoomed, tap-to-reset when zoomed, swipe when 100%
+    let touchMode = null, tStartX = 0, tStartY = 0, tOrigPanX = 0, tOrigPanY = 0, tMoved = false;
+    let pinchStartDist = 0, pinchStartZoom = 1, pinchWorldX = 0, pinchWorldY = 0;
+
+    viewport.addEventListener('touchstart', (e) => {
+      if (e.target.closest('.zoom-pill') || e.target.closest('button')) return;
+      if (e.touches.length === 2) {
+        touchMode = 'pinch';
+        tMoved = true;
+        const t1 = e.touches[0], t2 = e.touches[1];
+        pinchStartDist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+        pinchStartZoom = zoom;
+        const rect = viewport.getBoundingClientRect();
+        const midX = (t1.clientX + t2.clientX) / 2 - rect.left;
+        const midY = (t1.clientY + t2.clientY) / 2 - rect.top;
+        pinchWorldX = (midX - panX) / zoom;
+        pinchWorldY = (midY - panY) / zoom;
+      } else if (e.touches.length === 1) {
+        touchMode = zoom > 1.01 ? 'pan' : 'swipe';
+        tStartX = e.touches[0].clientX;
+        tStartY = e.touches[0].clientY;
+        tOrigPanX = panX;
+        tOrigPanY = panY;
+        tMoved = false;
+      }
+    }, { passive: true });
+
+    viewport.addEventListener('touchmove', (e) => {
+      if (touchMode === 'pinch' && e.touches.length === 2 && pinchStartDist > 0) {
+        e.preventDefault();
+        const t1 = e.touches[0], t2 = e.touches[1];
+        const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+        const rect = viewport.getBoundingClientRect();
+        const midX = (t1.clientX + t2.clientX) / 2 - rect.left;
+        const midY = (t1.clientY + t2.clientY) / 2 - rect.top;
+        const nextZ = Math.min(3.5, Math.max(1.0, pinchStartZoom * (dist / pinchStartDist)));
+        if (nextZ <= 1.01) {
+          resetZoom(false);
+        } else {
+          zoom = nextZ;
+          panX = midX - pinchWorldX * zoom;
+          panY = midY - pinchWorldY * zoom;
+          clampPan();
+          applyZoomTransform(false);
+        }
+      } else if (touchMode === 'pan' && e.touches.length === 1 && zoom > 1.01) {
+        e.preventDefault();
+        const dx = e.touches[0].clientX - tStartX;
+        const dy = e.touches[0].clientY - tStartY;
+        if (Math.hypot(dx, dy) > 8) tMoved = true;
+        panX = tOrigPanX + dx;
+        panY = tOrigPanY + dy;
+        clampPan();
+        applyZoomTransform(false);
+      } else if (touchMode === 'swipe' && e.touches.length === 1) {
+        if (Math.hypot(e.touches[0].clientX - tStartX, e.touches[0].clientY - tStartY) > 10) tMoved = true;
+      }
+    }, { passive: false });
+
     viewport.addEventListener('touchend', (e) => {
-      if (touchStartX === null) return;
-      const dx = e.changedTouches[0].clientX - touchStartX;
-      touchStartX = null;
-      if (dx < -50) tryAdvance();
-      else if (dx > 50) goSlide(current - 1);
+      if (touchMode === 'pan' && !tMoved && zoom > 1.01) {
+        resetZoom(true);
+      } else if (touchMode === 'swipe' && zoom <= 1.01 && e.changedTouches.length > 0) {
+        const dx = e.changedTouches[0].clientX - tStartX;
+        if (dx < -50) tryAdvance();
+        else if (dx > 50) goSlide(current - 1);
+      }
+      if (e.touches.length === 0) touchMode = null;
     });
 
     function handleKeyNavigation(e) {
+      if (e.key === '0' && zoom > 1.01) {
+        e.preventDefault();
+        resetZoom(true);
+        return;
+      }
       if (e.key === 'Escape') {
         e.preventDefault();
+        if (zoom > 1.01) { resetZoom(true); return; }
         closeEndModal();
         if (stageWrap.classList.contains('pseudo-fs') || document.fullscreenElement) {
           exitFullscreenMode();
