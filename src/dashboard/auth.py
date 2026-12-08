@@ -199,7 +199,7 @@ def render_login_screen():
     if st.session_state.get("just_logged_out", False):
         st.session_state.just_logged_out = False
 
-    # Client-side 0ms instant hide of Sign-In elements + loading overlay via event delegation (survives React re-renders)
+    # Client-side 0ms instant hide of Sign-In elements + loading overlay (re-bound cleanly on every render)
     components.html("""
     <script>
       (function() {
@@ -208,13 +208,26 @@ def render_login_screen():
           const oldOverlay = pDoc.getElementById('instantDocLoader');
           if (oldOverlay) oldOverlay.remove();
 
-          function showInstantLoader(label) {
+          if (pDoc.__docLoaderHandler) {
+            pDoc.removeEventListener('pointerdown', pDoc.__docLoaderHandler, true);
+            pDoc.removeEventListener('click', pDoc.__docLoaderHandler, true);
+          }
+
+          pDoc.__docLoaderHandler = function(e) {
+            const t = e.target;
+            if (!t || !t.closest) return;
+            let label = null;
+            if (t.closest('.st-key-login_pres_btn')) label = 'Loading Presentation Course...';
+            else if (t.closest('.st-key-login_road_btn')) label = 'Loading Project Documentation...';
+            if (!label) return;
+
             const form = pDoc.querySelector('[data-testid="stForm"]');
             if (form) form.style.setProperty('display', 'none', 'important');
             const pBtn = pDoc.querySelector('.st-key-login_pres_btn');
             const rBtn = pDoc.querySelector('.st-key-login_road_btn');
             if (pBtn) pBtn.style.setProperty('display', 'none', 'important');
             if (rBtn) rBtn.style.setProperty('display', 'none', 'important');
+
             if (!pDoc.getElementById('instantDocLoader')) {
               const div = pDoc.createElement('div');
               div.id = 'instantDocLoader';
@@ -225,24 +238,14 @@ def render_login_screen():
                 '<style>@keyframes spinDocFast{to{transform:rotate(360deg);}}</style>';
               pDoc.body.appendChild(div);
             }
-          }
+          };
 
-          if (!pDoc.__docLoaderDelegated) {
-            pDoc.__docLoaderDelegated = true;
-            pDoc.addEventListener('click', function(e) {
-              const t = e.target;
-              if (!t || !t.closest) return;
-              if (t.closest('.st-key-login_pres_btn button')) {
-                showInstantLoader('Loading Presentation Course...');
-              } else if (t.closest('.st-key-login_road_btn button')) {
-                showInstantLoader('Loading Project Documentation...');
-              }
-            }, true);
-          }
+          pDoc.addEventListener('pointerdown', pDoc.__docLoaderHandler, true);
+          pDoc.addEventListener('click', pDoc.__docLoaderHandler, true);
         } catch (e) {}
       })();
     </script>
-    """, height=0)
+    """, height=1)
 
 
 # --- HOLOGRAPHIC SEGMENTED LOADING SCREEN ---
@@ -785,11 +788,12 @@ def render_documentation_portal():
                     f"window.__INJECTED_SLIDES__ = {json.dumps(slide_uris)};",
                     1,
                 )
-        html_src = html_src.replace(
-            "</body>",
-            "<script>try{const p=window.parent.document;const m=p.querySelector('[data-testid=\"stMainBlockContainer\"]');if(m)m.style.removeProperty('opacity');const e=p.getElementById('instantDocLoader');if(e)e.remove();}catch(err){}</script></body>",
-            1,
-        )
+        if doc_mode != "presentation":
+            html_src = html_src.replace(
+                "</body>",
+                "<script>try{const p=window.parent.document;const e=p.getElementById('instantDocLoader');if(e)e.remove();}catch(err){}</script></body>",
+                1,
+            )
         # Hide duplicate standalone header links when embedded under native Streamlit nav bar
         embed_css = "<style>.star-cta, .nav-btn { display: none !important; }</style></head>"
         html_src = html_src.replace("</head>", embed_css, 1)
