@@ -470,6 +470,8 @@ def generate_excel_report(df: pd.DataFrame) -> bytes:
     c_donut.dataLabels.showPercent = True
     c_donut.dataLabels.showVal = False
     c_donut.dataLabels.showCatName = False
+    c_donut.dataLabels.showSerName = False
+    c_donut.dataLabels.showLegendKey = False
 
     donut_data = Reference(ws_calc, min_col=2, min_row=c2_start, max_row=c2_start + len(cat_items))
     donut_cats = Reference(ws_calc, min_col=1, min_row=c2_start + 1, max_row=c2_start + len(cat_items))
@@ -514,6 +516,8 @@ def generate_excel_report(df: pd.DataFrame) -> bytes:
     c_dow.dataLabels.showVal = True
     c_dow.dataLabels.showCatName = False
     c_dow.dataLabels.showPercent = False
+    c_dow.dataLabels.showSerName = False
+    c_dow.dataLabels.showLegendKey = False
     c_dow.dataLabels.position = "outEnd"
 
     dow_data = Reference(ws_calc, min_col=2, min_row=c3_start, max_row=c3_start + len(full_dows))
