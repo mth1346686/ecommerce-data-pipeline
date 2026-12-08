@@ -1,0 +1,1440 @@
+# GEMINI_PART_2_LOAD_KAFKA_ORCH_WH.txt (10 files)
+
+=== FILE INDEX ===
+- src/load/load_incremental_batch.py
+- src/load/load_products.py
+- src/load/load_store_data.py
+- src/orchestration/__init__.py
+- src/orchestration/diagnostics.py
+- src/orchestration/incremental_pipeline.py
+- src/orchestration/kafka_stream.py
+- src/orchestration/recovery_check.py
+- src/warehouse/build_warehouse.py
+- src/warehouse/migrate_location_model.py
+
+======================================================================
+FILE: src/load/load_incremental_batch.py
+======================================================================
+"""Append one prepared batch to its parent run with transactional ledger/watermark."""
+import argparse
+import json
+import os
+import re
+import sys
+from datetime import datetime,timezone
+from pathlib import Path
+
+import psycopg
+from psycopg import sql
+from dotenv import dotenv_values
+from load_store_data import copy_csv, check_database
+
+ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/'src/generate'))
+from generate_store_data import hashfile, stamp
+from validate_incremental_data import validate
+
+# Explicit column order used for both insert and exact source/target comparison.
+TABLES={
+ 'customers':(['run_id','customer_id','customer_name','email','city','country','registered_at_utc','is_synthetic'],
+   "SELECT %s,customer_id,customer_name,email,city,country,registered_at_utc::timestamptz,is_synthetic::boolean FROM tmp_inc_customers",'customer_id'),
+ 'orders':(['run_id','order_id','customer_id','ordered_at_utc','order_status','currency','items_count','subtotal','discount_amount','net_items_amount','shipping_amount','order_total','is_synthetic'],
+   "SELECT %s,order_id,customer_id,ordered_at_utc::timestamptz,order_status,currency,items_count::smallint,subtotal::numeric,discount_amount::numeric,net_items_amount::numeric,shipping_amount::numeric,order_total::numeric,is_synthetic::boolean FROM tmp_inc_orders",'order_id'),
+ 'order_items':(['run_id','order_id','line_number','asin','quantity','unit_price','discount_percent','gross_amount','discount_amount','net_amount','currency','price_method','is_synthetic'],
+   "SELECT %s,order_id,line_number::smallint,asin,quantity::smallint,unit_price::numeric,discount_percent::smallint,gross_amount::numeric,discount_amount::numeric,net_amount::numeric,currency,price_method,is_synthetic::boolean FROM tmp_inc_items",'order_id'),
+ 'payments':(['run_id','payment_id','order_id','currency','payment_method','payment_status','amount_due','amount_paid','attempted_at_utc','paid_at_utc','is_synthetic'],
+   "SELECT %s,record->>'payment_id',record->>'order_id',record->>'currency',record->>'payment_method',record->>'payment_status',(record->>'amount_due')::numeric,(record->>'amount_paid')::numeric,(record->>'attempted_at_utc')::timestamptz,(record->>'paid_at_utc')::timestamptz,(record->>'is_synthetic')::boolean FROM tmp_inc_payments",'payment_id'),
+}
+
+
+def read_current_state(cur,run_id):
+    counts={};offsets={}
+    for table,key in [('customers','customer_id'),('orders','order_id'),('payments','payment_id')]:
+        cur.execute(sql.SQL('SELECT count(*),max(substring({} FROM 2)::bigint) FROM store.{} WHERE run_id=%s').format(
+                    sql.Identifier(key),sql.Identifier(table)),(run_id,))
+        count,maximum=cur.fetchone();counts[table]=count;offsets[table]=int(maximum or 0)
+    for table in ['products','order_items']:
+        cur.execute(sql.SQL('SELECT count(*) FROM store.{} WHERE run_id=%s').format(sql.Identifier(table)),(run_id,))
+        counts[table]=cur.fetchone()[0]
+    cur.execute('SELECT max(ordered_at_utc) FROM store.orders WHERE run_id=%s',(run_id,))
+    watermark=cur.fetchone()[0]
+    if watermark is None:raise ValueError('Parent run must contain baseline orders')
+    return dict(counts=counts,id_offsets=offsets,last_ordered_at_utc=stamp(watermark.astimezone(timezone.utc)))
+
+
+def check_watermark_state(cur,run_id,state):
+    cur.execute('SELECT last_ordered_at_utc,id_maxima,cumulative_counts FROM store.pipeline_state WHERE run_id=%s',(run_id,))
+    record=cur.fetchone()
+    if record and (stamp(record[0].astimezone(timezone.utc))!=state['last_ordered_at_utc'] or record[1]!=state['id_offsets'] or record[2]!=state['counts']):
+        raise ValueError('Stored pipeline watermark/counts/IDs differ from current source tables')
+
+
+def stage_batch(cur,folder):
+    for filename,table in [('catalog_snapshot.csv','tmp_inc_catalog'),('product_price_anchors.csv','tmp_inc_anchors'),
+                           ('customers.csv','tmp_inc_customers'),('orders.csv','tmp_inc_orders'),('order_items.csv','tmp_inc_items')]:
+        print(f'COPY: {filename}',flush=True)
+        copy_csv(cur,folder/filename,table)
+    cur.execute('CREATE TEMP TABLE tmp_inc_payments(record jsonb NOT NULL) ON COMMIT DROP')
+    with cur.copy('COPY tmp_inc_payments(record) FROM STDIN') as cp,(folder/'payments.jsonl').open(encoding='utf-8') as f:
+        for line in f:cp.write_row((line.rstrip('\n'),))
+
+
+def check_products(cur,run_id):
+    cur.execute('''SELECT count(*) FROM tmp_inc_catalog c JOIN tmp_inc_anchors a ON a.asin=c.asin
+      LEFT JOIN store.products p ON p.run_id=%s AND p.asin=c.asin
+      WHERE p.asin IS NULL OR ROW(p.product_name,p.category,p.source_price,p.source_currency,p.source_rating,
+        p.source_ratings_count,p.anchor_price,p.anchor_currency,p.anchor_method,p.is_synthetic_anchor,p.source_record)
+      IS DISTINCT FROM ROW(c.product_name,c.final_category,NULLIF(c.price,'')::numeric,NULLIF(c.currency,''),
+        NULLIF(c.rating,'')::numeric,NULLIF(c.ratings_count,'')::bigint,a.anchor_price::numeric,a.anchor_currency,
+        a.anchor_method,a.is_synthetic_anchor::boolean,to_jsonb(c))''',(run_id,))
+    if cur.fetchone()[0]:raise ValueError('Batch catalog/anchors differ from the parent product snapshot')
+
+
+def check_exact_batch(cur,run_id):
+    for table,(columns,select,key) in TABLES.items():
+        # Compare every supplied typed value, including dates, statuses and flags.
+        names=sql.SQL(',').join(map(sql.Identifier,columns))
+        query=sql.SQL('''WITH expected ({cols}) AS ({source}),actual AS (
+            SELECT {cols} FROM store.{table} t WHERE t.run_id=%s
+              AND t.{key} IN (SELECT {key} FROM expected)
+        ),missing AS (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual),
+          extra AS (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+        SELECT (SELECT count(*) FROM missing)+(SELECT count(*) FROM extra)''').format(
+            cols=names,source=sql.SQL(select),table=sql.Identifier(table),key=sql.Identifier(key))
+        cur.execute(query,(run_id,run_id))
+        if cur.fetchone()[0]:raise ValueError(f'Exact batch/source mismatch in {table}')
+
+
+def check_batch_store(cur,run_id,expected):
+    """Verify reconciliation, product catalog presence, and price bounds scoped to the current incremental batch."""
+    cur.execute('''
+        WITH line_totals AS (
+          SELECT i.order_id, count(*) AS n, sum(i.gross_amount) AS gross,
+                 sum(i.discount_amount) AS discount, sum(i.net_amount) AS net
+          FROM store.order_items i
+          JOIN tmp_inc_orders b ON b.order_id=i.order_id
+          WHERE i.run_id=%s GROUP BY i.order_id
+        )
+        SELECT count(*) FROM tmp_inc_orders b
+        JOIN store.orders o ON o.run_id=%s AND o.order_id=b.order_id
+        LEFT JOIN line_totals t ON t.order_id=o.order_id
+        LEFT JOIN store.payments p ON p.run_id=o.run_id AND p.order_id=o.order_id
+        JOIN store.customers c ON c.run_id=o.run_id AND c.customer_id=o.customer_id
+        WHERE (
+          t.order_id IS NULL OR t.n<>o.items_count OR t.gross<>o.subtotal
+          OR t.discount<>o.discount_amount OR t.net<>o.net_items_amount
+          OR p.order_id IS NULL OR p.amount_due<>o.order_total
+          OR o.ordered_at_utc<c.registered_at_utc OR p.attempted_at_utc<o.ordered_at_utc
+          OR (o.order_status='completed' AND (p.payment_status<>'paid' OR p.amount_paid<>o.order_total))
+          OR (o.order_status='cancelled' AND p.payment_status<>'cancelled')
+          OR (o.order_status='payment_failed' AND p.payment_status<>'failed')
+        )
+    ''',(run_id,run_id))
+    invalid=cur.fetchone()[0]
+    if invalid:
+        raise ValueError(f'{invalid} batch orders failed reconciliation')
+    cur.execute('''SELECT count(*) FROM tmp_inc_catalog c
+                   WHERE NOT EXISTS (SELECT 1 FROM staging.products s WHERE s.asin=c.asin)''')
+    if cur.fetchone()[0]:
+        raise ValueError('Some batch catalog products are absent from staging.products; load the real catalog first')
+    cur.execute('''SELECT count(*) FROM store.order_items i
+                   JOIN tmp_inc_orders b ON b.order_id=i.order_id
+                   JOIN store.products p ON p.run_id=i.run_id AND p.asin=i.asin
+                   WHERE i.run_id=%s
+                   AND (i.price_method<>p.anchor_method||'_synthetic_variation'
+                   OR i.unit_price<greatest(.01,round(p.anchor_price*.85,2))
+                   OR i.unit_price>greatest(.01,round(p.anchor_price*1.15,2)))''',(run_id,))
+    if cur.fetchone()[0]:
+        raise ValueError('Database batch price method/range check failed')
+    return dict(counts=dict(expected),invalid_orders=invalid)
+
+
+def apply_batch(cur,folder,manifest,batch_hash):
+    run_id,batch_id=manifest['parent_run_id'],manifest['batch_id']
+    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended('ecommerce_store_loader_v1',0))")
+    cur.execute((ROOT/'sql/009_incremental_batches.sql').read_text(encoding='utf-8'))
+    cur.execute('SELECT manifest_sha256,manifest FROM store.ingestion_runs WHERE run_id=%s FOR UPDATE',(run_id,))
+    source=cur.fetchone()
+    if source is None:raise ValueError('Parent ingestion run does not exist')
+    parent_hash,parent_manifest=source
+    parent_hash=parent_hash.strip()
+    if parent_hash!=manifest['parent_state']['source_manifest_sha256']:
+        raise ValueError('Parent baseline fingerprint differs from prepared batch')
+    if parent_manifest['source_catalog_sha256']!=manifest['source_catalog_sha256'] or manifest['source_catalog_sha256']!=manifest['parent_state']['source_catalog_sha256']:
+        raise ValueError('Source catalog fingerprint differs from parent')
+    cur.execute('SELECT manifest_sha256 FROM store.incremental_batches WHERE run_id=%s AND batch_id=%s',(run_id,batch_id))
+    prior=cur.fetchone()
+    if prior and prior[0].strip()!=batch_hash:raise ValueError('This batch-id was already loaded with different contents')
+    cur.execute('SELECT last_ordered_at_utc,id_maxima,cumulative_counts FROM store.pipeline_state WHERE run_id=%s',(run_id,))
+    pstate=cur.fetchone()
+    if pstate:
+        state=dict(counts=dict(pstate[2]),id_offsets=dict(pstate[1]),
+                   last_ordered_at_utc=stamp(pstate[0].astimezone(timezone.utc)))
+    else:
+        state=read_current_state(cur,run_id)
+    if state['counts']!=parent_manifest['expected_counts']:raise ValueError('Current source counts differ from ingestion metadata')
+    if not prior:
+        captured=manifest['parent_state']
+        if any(state[k]!=captured[k] for k in ['counts','id_offsets','last_ordered_at_utc']):
+            raise ValueError('Stale batch: parent counts, ID maxima or watermark changed after preparation')
+    stage_batch(cur,folder)
+    check_products(cur,run_id)
+    if prior:
+        check_exact_batch(cur,run_id)
+        result=check_batch_store(cur,run_id,parent_manifest['expected_counts'])
+        return dict(status='already_loaded',rows_added=dict(customers=0,orders=0,order_items=0,payments=0),
+                    watermark_utc=state['last_ordered_at_utc'],**result)
+    cur.execute('SELECT min(ordered_at_utc::timestamptz),max(ordered_at_utc::timestamptz) FROM tmp_inc_orders')
+    first_new,last_new=cur.fetchone()
+    if first_new<=datetime.fromisoformat(state['last_ordered_at_utc'].replace('Z','+00:00')):
+        raise ValueError('New order dates overlap the committed event-time watermark')
+    added={}
+    for table,(columns,select,key) in TABLES.items():
+        command=sql.SQL('INSERT INTO store.{} ({}) {}').format(sql.Identifier(table),sql.SQL(',').join(map(sql.Identifier,columns)),sql.SQL(select))
+        cur.execute(command,(run_id,));added[table]=cur.rowcount
+        if added[table]!=manifest['expected_counts'][table]:raise ValueError(f'{table} insert count mismatch')
+    expected=dict(state['counts'])
+    for key,value in added.items():expected[key]+=value
+    check_exact_batch(cur,run_id)
+    print('Reconciling batch counts and amounts...',flush=True)
+    result=check_batch_store(cur,run_id,expected)
+    batch_max={}
+    cur.execute('SELECT max(substring(customer_id FROM 2)::bigint) FROM tmp_inc_customers')
+    batch_max['customers']=int(cur.fetchone()[0] or 0)
+    cur.execute('SELECT max(substring(order_id FROM 2)::bigint) FROM tmp_inc_orders')
+    batch_max['orders']=int(cur.fetchone()[0] or 0)
+    cur.execute("SELECT max(substring((record->>'payment_id') FROM 2)::bigint) FROM tmp_inc_payments")
+    batch_max['payments']=int(cur.fetchone()[0] or 0)
+    after_offsets={k:max(state['id_offsets'][k],batch_max[k]) for k in ['customers','orders','payments']}
+    for key,offset in manifest['id_offsets'].items():
+        if after_offsets[key]!=offset+added[key]:raise ValueError(f'{key} maximum ID did not advance as expected')
+    after=dict(counts=expected,id_offsets=after_offsets,last_ordered_at_utc=stamp(last_new.astimezone(timezone.utc)))
+    updated=dict(parent_manifest)
+    updated.setdefault('baseline_expected_counts',dict(parent_manifest['expected_counts']))
+    updated['expected_counts']=expected
+    batches=list(updated.get('incremental_batches',[]))
+    batches.append(dict(batch_id=batch_id,manifest_sha256=batch_hash,added_counts=added,watermark_after=after['last_ordered_at_utc']))
+    updated['incremental_batches']=batches
+    cur.execute('UPDATE store.ingestion_runs SET manifest=%s::jsonb WHERE run_id=%s',(json.dumps(updated),run_id))
+    cur.execute('''INSERT INTO store.incremental_batches
+      (run_id,batch_id,manifest_sha256,parent_manifest_sha256,manifest,counts_before,counts_after,watermark_before,watermark_after)
+      VALUES (%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s::jsonb,%s,%s)''',
+      (run_id,batch_id,batch_hash,parent_hash,json.dumps(manifest),json.dumps(state['counts']),json.dumps(expected),
+       state['last_ordered_at_utc'],after['last_ordered_at_utc']))
+    cur.execute('''INSERT INTO store.pipeline_state(run_id,last_ordered_at_utc,id_maxima,cumulative_counts)
+      VALUES (%s,%s,%s::jsonb,%s::jsonb) ON CONFLICT (run_id) DO UPDATE SET
+      last_ordered_at_utc=EXCLUDED.last_ordered_at_utc,id_maxima=EXCLUDED.id_maxima,
+      cumulative_counts=EXCLUDED.cumulative_counts,updated_at_utc=CURRENT_TIMESTAMP''',
+      (run_id,after['last_ordered_at_utc'],json.dumps(after['id_offsets']),json.dumps(expected)))
+    return dict(status='loaded',rows_added=added,watermark_before=state['last_ordered_at_utc'],
+                watermark_utc=after['last_ordered_at_utc'],**result)
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--run-id',required=True);p.add_argument('--batch-id',required=True)
+    args=p.parse_args()
+    for value in [args.run_id,args.batch_id]:
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}',value):raise ValueError('Invalid run/batch ID')
+    folder=ROOT/'data/raw/incremental_runs'/args.run_id/args.batch_id
+    print('Validating prepared incremental files...',flush=True)
+    validate(folder)
+    manifest=json.loads((folder/'manifest.json').read_text(encoding='utf-8'))
+    if manifest.get('batch_type')!='new_orders_only' or manifest['parent_run_id']!=args.run_id or manifest['batch_id']!=args.batch_id:
+        raise ValueError('Batch identity/type mismatch')
+    digest=hashfile(folder/'manifest.json')
+    config={**dotenv_values(ROOT/'.env'),**os.environ}
+    for key in ['POSTGRES_DB','POSTGRES_USER','POSTGRES_PASSWORD']:
+        if not config.get(key):raise ValueError(f'Missing configuration: {key}')
+    with psycopg.connect(host=config.get('POSTGRES_HOST','127.0.0.1'),port=int(config.get('POSTGRES_PORT','5433')),
+                         dbname=config['POSTGRES_DB'],user=config['POSTGRES_USER'],password=config['POSTGRES_PASSWORD'],
+                         connect_timeout=10) as conn:
+        with conn.cursor() as cur:
+            result=apply_batch(cur,folder,manifest,digest)
+            for name,info in manifest['files'].items():
+                if hashfile(folder/name)!=info['sha256']:raise ValueError(f'Source file changed during load: {name}')
+            if hashfile(folder/'manifest.json')!=digest:raise ValueError('Batch manifest changed during load')
+    print(json.dumps(dict(run_id=args.run_id,batch_id=args.batch_id,committed=True,**result),indent=2))
+    print('Incremental load committed successfully.')
+
+if __name__=='__main__':
+    main()
+
+
+======================================================================
+FILE: src/load/load_products.py
+======================================================================
+"""Load one completed and cleaned batch, preserving collection provenance."""
+from pathlib import Path
+from decimal import Decimal
+from datetime import datetime
+import argparse
+import csv
+import json
+import re
+
+import psycopg
+from psycopg import sql
+from dotenv import dotenv_values
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def aware_datetime(value):
+    parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError('Timestamp requires a timezone')
+    return parsed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--batch-id', required=True)
+    args = parser.parse_args()
+    batch_id = args.batch_id
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', batch_id):
+        raise ValueError('Invalid batch ID')
+    raw_dir = PROJECT_ROOT / 'data/raw/amazon_batches' / batch_id
+    manifest = json.loads((raw_dir / 'manifest.json').read_text(encoding='utf-8'))
+    if manifest.get('status') != 'complete' or manifest.get('batch_id') != batch_id:
+        raise ValueError('Raw batch is not complete or does not match')
+    config = dotenv_values(PROJECT_ROOT / '.env')
+    for key in ('POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PASSWORD'):
+        if not config.get(key):
+            raise ValueError(f'Missing configuration: {key}')
+    input_file = PROJECT_ROOT / 'data/processed' / batch_id / 'products_clean.csv'
+    with input_file.open(encoding='utf-8-sig', newline='') as handle:
+        rows = list(csv.DictReader(handle))
+    if not rows:
+        raise ValueError('No accepted products to load')
+    if any(row['batch_id'] != batch_id for row in rows):
+        raise ValueError('Input batch ID mismatch')
+    if len({row['asin'] for row in rows}) != len(rows):
+        raise ValueError('Duplicate ASIN in cleaned batch')
+
+    columns = ['asin', 'product_name', 'price_raw', 'price', 'currency',
+               'price_status', 'rating', 'ratings_count', 'product_url',
+               'source_file', 'parsed_at_utc', 'collected_at_utc',
+               'source_url', 'page_number', 'batch_id']
+    records = []
+    for row in rows:
+        if not re.fullmatch(r'[A-Z0-9]{10}', row['asin']):
+            raise ValueError('Invalid ASIN')
+        if int(row['page_number']) < 1:
+            raise ValueError('Invalid source page')
+        records.append((
+            row['asin'], row['product_name'], row['price_raw'] or None,
+            Decimal(row['price']) if row['price'] else None,
+            row['currency'] or None, row['price_status'], Decimal(row['rating']) if row['rating'].strip() else None,
+            int(row['ratings_count']) if row['ratings_count'].strip() else None, row['product_url'], row['source_file'],
+            aware_datetime(row['parsed_at_utc']), aware_datetime(row['collected_at_utc']),
+            row['source_url'], int(row['page_number']), row['batch_id']))
+
+    identifiers = sql.SQL(', ').join(map(sql.Identifier, columns))
+    placeholders = sql.SQL(', ').join(sql.Placeholder() for _ in columns)
+    assignments = sql.SQL(', ').join(
+        sql.SQL('{} = EXCLUDED.{}').format(sql.Identifier(c), sql.Identifier(c))
+        for c in columns if c != 'asin')
+    upsert = sql.SQL('''
+        INSERT INTO staging.products ({columns}) VALUES ({values})
+        ON CONFLICT (asin) DO UPDATE SET {assignments},
+            loaded_at_utc = CURRENT_TIMESTAMP
+        WHERE staging.products.collected_at_utc IS NULL
+           OR EXCLUDED.collected_at_utc > staging.products.collected_at_utc
+    ''').format(columns=identifiers, values=placeholders, assignments=assignments)
+    history_insert = sql.SQL('''
+        INSERT INTO staging.product_observations ({columns}) VALUES ({values})
+        ON CONFLICT (batch_id, asin) DO NOTHING
+    ''').format(columns=identifiers, values=placeholders)
+
+    with psycopg.connect(
+        host=config.get('POSTGRES_HOST') or '127.0.0.1',
+        port=int(config.get('POSTGRES_PORT') or 5433),
+        dbname=config['POSTGRES_DB'], user=config['POSTGRES_USER'],
+        password=config['POSTGRES_PASSWORD'], connect_timeout=10,
+    ) as connection:
+        with connection.cursor() as cursor:
+            # Existing project schema remains the source of the original constraints.
+            cursor.execute((PROJECT_ROOT / 'sql/001_products.sql').read_text(encoding='utf-8-sig'))
+            cursor.execute('''
+                ALTER TABLE staging.products
+                  ADD COLUMN IF NOT EXISTS collected_at_utc TIMESTAMPTZ,
+                  ADD COLUMN IF NOT EXISTS source_url TEXT,
+                  ADD COLUMN IF NOT EXISTS page_number INTEGER,
+                  ADD COLUMN IF NOT EXISTS batch_id TEXT;
+            ''')
+            # No historical collection times are fabricated for old sample rows.
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS staging.product_observations (
+                  LIKE staging.products INCLUDING DEFAULTS INCLUDING CONSTRAINTS,
+                  PRIMARY KEY (batch_id, asin)
+                );
+                ALTER TABLE staging.product_observations
+                  ALTER COLUMN batch_id SET NOT NULL,
+                  ALTER COLUMN collected_at_utc SET NOT NULL;
+            ''')
+            cursor.execute('ALTER TABLE staging.product_observations ALTER COLUMN rating DROP NOT NULL, ALTER COLUMN ratings_count DROP NOT NULL')
+            cursor.executemany(history_insert, records)
+            observations_added = cursor.rowcount
+            cursor.executemany(upsert, records)
+            products_changed = cursor.rowcount
+            cursor.execute('''SELECT COUNT(*), COUNT(DISTINCT asin),
+                COUNT(*) FILTER (WHERE price IS NULL) FROM staging.products''')
+            total, unique, missing = cursor.fetchone()
+            cursor.execute('SELECT COUNT(*) FROM staging.product_observations WHERE batch_id = %s', (batch_id,))
+            batch_observations = cursor.fetchone()[0]
+    print(f'Batch: {batch_id}')
+    print(f'Input products: {len(records)}')
+    print(f'Observations added: {observations_added}')
+    print(f'Products inserted/updated: {products_changed}')
+    print(f'Observations stored for this batch: {batch_observations}')
+    print(f'Total products: {total}; unique: {unique}; missing prices: {missing}')
+    print('Load committed successfully.')
+
+
+if __name__ == '__main__':
+    main()
+
+
+======================================================================
+FILE: src/load/load_store_data.py
+======================================================================
+"""Validate and atomically COPY a synthetic run into PostgreSQL. No source tables are changed."""
+import argparse
+import csv
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/'src'/'generate'))
+from generate_store_data import hashfile
+from validate_store_data import validate
+
+import psycopg
+from psycopg import sql
+from dotenv import dotenv_values
+
+
+def copy_csv(cur, path, temp_name):
+    with path.open(encoding='utf-8-sig',newline='') as f:
+        fields = next(csv.reader(f))
+    if len(set(fields))!=len(fields) or not fields:
+        raise ValueError(f'Duplicate or empty CSV header: {path.name}')
+    cur.execute(sql.SQL('CREATE TEMP TABLE {} ({}) ON COMMIT DROP').format(
+        sql.Identifier(temp_name),sql.SQL(',').join(sql.SQL('{} text').format(sql.Identifier(k)) for k in fields)))
+    command=sql.SQL('COPY {} ({}) FROM STDIN WITH (FORMAT CSV, HEADER TRUE, ENCODING \'UTF8\')').format(
+        sql.Identifier(temp_name),sql.SQL(',').join(map(sql.Identifier,fields)))
+    with cur.copy(command) as cp, path.open('rb') as f:
+        for block in iter(lambda:f.read(1024*1024),b''):
+            cp.write(block)
+
+
+def check_database(cur, run_id, expected):
+    actual={}
+    for table,key in [('products','products'),('customers','customers'),('orders','orders'),('order_items','order_items'),('payments','payments')]:
+        cur.execute(sql.SQL('SELECT COUNT(*) FROM store.{} WHERE run_id=%s').format(sql.Identifier(table)),(run_id,))
+        actual[key]=cur.fetchone()[0]
+        if actual[key]!=expected[key]:
+            raise ValueError(f'Database {table} count {actual[key]} != expected {expected[key]}')
+    cur.execute('''
+        WITH line_totals AS (
+          SELECT order_id, count(*) AS n, sum(gross_amount) AS gross,
+                 sum(discount_amount) AS discount, sum(net_amount) AS net
+          FROM store.order_items WHERE run_id=%s GROUP BY order_id
+        )
+        SELECT count(*) FROM store.orders o
+        LEFT JOIN line_totals t ON t.order_id=o.order_id
+        LEFT JOIN store.payments p ON p.run_id=o.run_id AND p.order_id=o.order_id
+        JOIN store.customers c ON c.run_id=o.run_id AND c.customer_id=o.customer_id
+        WHERE o.run_id=%s AND (
+          t.order_id IS NULL OR t.n<>o.items_count OR t.gross<>o.subtotal
+          OR t.discount<>o.discount_amount OR t.net<>o.net_items_amount
+          OR p.order_id IS NULL OR p.amount_due<>o.order_total
+          OR o.ordered_at_utc<c.registered_at_utc OR p.attempted_at_utc<o.ordered_at_utc
+          OR (o.order_status='completed' AND (p.payment_status<>'paid' OR p.amount_paid<>o.order_total))
+          OR (o.order_status='cancelled' AND p.payment_status<>'cancelled')
+          OR (o.order_status='payment_failed' AND p.payment_status<>'failed')
+        )
+    ''',(run_id,run_id))
+    invalid=cur.fetchone()[0]
+    if invalid:
+        raise ValueError(f'{invalid} orders failed reconciliation')
+    cur.execute('''SELECT count(*) FROM store.products p
+                   WHERE p.run_id=%s AND NOT EXISTS (SELECT 1 FROM staging.products s WHERE s.asin=p.asin)''',(run_id,))
+    if cur.fetchone()[0]:
+        raise ValueError('Some catalog products are absent from staging.products; load the real catalog first')
+    cur.execute('''SELECT count(*) FROM store.order_items i JOIN store.products p
+                   ON p.run_id=i.run_id AND p.asin=i.asin WHERE i.run_id=%s
+                   AND (i.price_method<>p.anchor_method||'_synthetic_variation'
+                   OR i.unit_price<greatest(.01,round(p.anchor_price*.85,2))
+                   OR i.unit_price>greatest(.01,round(p.anchor_price*1.15,2)))''',(run_id,))
+    if cur.fetchone()[0]:
+        raise ValueError('Database price method/range check failed')
+    cur.execute('''SELECT order_status,count(*),sum(net_items_amount),sum(shipping_amount),sum(order_total)
+                   FROM store.orders WHERE run_id=%s GROUP BY order_status ORDER BY order_status''',(run_id,))
+    summary=[dict(order_status=r[0],orders=r[1],net_items_amount=str(r[2]),shipping_amount=str(r[3]),order_total=str(r[4])) for r in cur.fetchall()]
+    return dict(counts=actual,invalid_orders=invalid,order_status_summary=summary)
+
+
+def load_run(cur, folder, manifest, manifest_hash):
+    run_id=manifest['run_id']
+    # One loader at a time also avoids concurrent CREATE TABLE IF NOT EXISTS races.
+    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended('ecommerce_store_loader_v1',0))")
+    cur.execute((ROOT/'sql'/'003_synthetic_store.sql').read_text(encoding='utf-8'))
+    cur.execute('SELECT manifest_sha256,manifest FROM store.ingestion_runs WHERE run_id=%s',(run_id,))
+    existing=cur.fetchone()
+    if existing:
+        if existing[0].strip()!=manifest_hash:
+            raise ValueError('This run-id is already loaded with a different manifest; refusing overwrite')
+        # DB metadata contains cumulative counts after committed incremental batches.
+        result=check_database(cur,run_id,existing[1]['expected_counts'])
+        return dict(status='already_loaded',rows_added=0,**result)
+    cur.execute('INSERT INTO store.ingestion_runs(run_id,manifest_sha256,manifest) VALUES (%s,%s,%s::jsonb)',
+                (run_id,manifest_hash,json.dumps(manifest)))
+    for filename,name in [('catalog_snapshot.csv','tmp_catalog'),('product_price_anchors.csv','tmp_anchors'),
+                          ('customers.csv','tmp_customers'),('orders.csv','tmp_orders'),('order_items.csv','tmp_items')]:
+        print(f'COPY: {filename}',flush=True)
+        copy_csv(cur,folder/filename,name)
+    cur.execute('CREATE TEMP TABLE tmp_payments (record jsonb NOT NULL) ON COMMIT DROP')
+    print('COPY: payments.jsonl',flush=True)
+    with cur.copy('COPY tmp_payments(record) FROM STDIN') as cp, (folder/'payments.jsonl').open(encoding='utf-8') as f:
+        for line in f:
+            cp.write_row((line.rstrip('\n'),))
+    cur.execute('''INSERT INTO store.products (run_id,asin,product_name,category,source_price,source_currency,source_rating,source_ratings_count,anchor_price,anchor_currency,anchor_method,is_synthetic_anchor,source_record)
+        SELECT %s,c.asin,c.product_name,c.final_category,NULLIF(c.price,'')::numeric,
+               NULLIF(c.currency,''),NULLIF(c.rating,'')::numeric,NULLIF(c.ratings_count,'')::bigint,
+               a.anchor_price::numeric,a.anchor_currency,a.anchor_method,a.is_synthetic_anchor::boolean,to_jsonb(c)
+        FROM tmp_catalog c JOIN tmp_anchors a ON a.asin=c.asin''',(run_id,))
+    cur.execute('''INSERT INTO store.customers (run_id,customer_id,customer_name,email,city,country,registered_at_utc,is_synthetic)
+        SELECT %s,customer_id,customer_name,email,city,country,registered_at_utc::timestamptz,is_synthetic::boolean
+        FROM tmp_customers''',(run_id,))
+    cur.execute('''INSERT INTO store.orders (run_id,order_id,customer_id,ordered_at_utc,order_status,currency,items_count,subtotal,discount_amount,net_items_amount,shipping_amount,order_total,is_synthetic)
+        SELECT %s,order_id,customer_id,ordered_at_utc::timestamptz,order_status,currency,items_count::smallint,
+               subtotal::numeric,discount_amount::numeric,net_items_amount::numeric,shipping_amount::numeric,
+               order_total::numeric,is_synthetic::boolean FROM tmp_orders''',(run_id,))
+    cur.execute('''INSERT INTO store.order_items (run_id,order_id,line_number,asin,quantity,unit_price,discount_percent,gross_amount,discount_amount,net_amount,currency,price_method,is_synthetic)
+        SELECT %s,order_id,line_number::smallint,asin,quantity::smallint,unit_price::numeric,
+               discount_percent::smallint,gross_amount::numeric,discount_amount::numeric,
+               net_amount::numeric,currency,price_method,is_synthetic::boolean FROM tmp_items''',(run_id,))
+    cur.execute('''INSERT INTO store.payments (run_id,payment_id,order_id,currency,payment_method,payment_status,amount_due,amount_paid,attempted_at_utc,paid_at_utc,is_synthetic)
+        SELECT %s,record->>'payment_id',record->>'order_id',record->>'currency',record->>'payment_method',
+               record->>'payment_status',(record->>'amount_due')::numeric,(record->>'amount_paid')::numeric,
+               (record->>'attempted_at_utc')::timestamptz,(record->>'paid_at_utc')::timestamptz,
+               (record->>'is_synthetic')::boolean FROM tmp_payments''',(run_id,))
+    print('Checking database counts, keys and amounts...',flush=True)
+    result=check_database(cur,run_id,manifest['expected_counts'])
+    return dict(status='loaded',rows_added=sum(result['counts'].values()),**result)
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--run-id',required=True)
+    args=p.parse_args()
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}',args.run_id):
+        raise ValueError('Invalid run-id')
+    folder=ROOT/'data'/'raw'/'synthetic_runs'/args.run_id
+    print('Validating source files before opening database transaction...',flush=True)
+    validation=validate(folder)
+    manifest=json.loads((folder/'manifest.json').read_text(encoding='utf-8'))
+    if manifest['run_id']!=args.run_id:
+        raise ValueError('Manifest run-id differs from folder/argument')
+    manifest_hash=hashfile(folder/'manifest.json')
+    config={**dotenv_values(ROOT/'.env'),**os.environ}
+    for key in ['POSTGRES_DB','POSTGRES_USER','POSTGRES_PASSWORD']:
+        if not config.get(key):
+            raise ValueError(f'Missing configuration: {key}')
+    with psycopg.connect(host=config.get('POSTGRES_HOST','127.0.0.1'),port=int(config.get('POSTGRES_PORT','5433')),
+                         dbname=config['POSTGRES_DB'],user=config['POSTGRES_USER'],password=config['POSTGRES_PASSWORD'],
+                         connect_timeout=10) as conn:
+        with conn.cursor() as cur:
+            result=load_run(cur,folder,manifest,manifest_hash)
+            # Refuse to commit if source files changed during loading.
+            for name,info in manifest['files'].items():
+                if hashfile(folder/name)!=info['sha256']:
+                    raise ValueError(f'Source changed during loading: {name}')
+            if hashfile(folder/'manifest.json')!=manifest_hash:
+                raise ValueError('Manifest changed during loading')
+    # Connection context commits only after every check has passed.
+    report=dict(run_id=args.run_id,source_validation=validation['status'],committed=True,**result)
+    print(json.dumps(report,indent=2))
+    print('Load committed successfully.')
+
+if __name__=='__main__':
+    main()
+
+
+======================================================================
+FILE: src/orchestration/__init__.py
+======================================================================
+"""Project orchestration helpers, independent of Airflow at import time."""
+
+
+======================================================================
+FILE: src/orchestration/diagnostics.py
+======================================================================
+"""Read-only database diagnostics for the first Airflow environment check."""
+import json
+import os
+import re
+from decimal import Decimal
+
+
+def validate_run_id(run_id):
+    if not isinstance(run_id,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}',run_id):
+        raise ValueError('Invalid project run_id')
+    return run_id
+
+
+def connect():
+    import psycopg
+    values={key:os.environ.get(key) for key in ['POSTGRES_HOST','POSTGRES_PORT','POSTGRES_DB','POSTGRES_USER','POSTGRES_PASSWORD']}
+    for key,value in values.items():
+        if not value:raise ValueError(f'Missing container configuration: {key}')
+    return psycopg.connect(host=values['POSTGRES_HOST'],port=int(values['POSTGRES_PORT']),dbname=values['POSTGRES_DB'],
+                           user=values['POSTGRES_USER'],password=values['POSTGRES_PASSWORD'],connect_timeout=10,
+                           options='-c default_transaction_read_only=on -c statement_timeout=120000')
+
+
+def check_connection(run_id):
+    validate_run_id(run_id)
+    with connect() as conn,conn.cursor() as cur:
+        cur.execute('SELECT current_database(), current_setting(\'transaction_read_only\')')
+        database,readonly=cur.fetchone()
+    if readonly!='on':raise ValueError('Diagnostic connection must be read-only')
+    return dict(run_id=run_id,database=database,read_only=True)
+
+
+def read_store(run_id):
+    from psycopg import sql
+    validate_run_id(run_id)
+    with connect() as conn,conn.cursor() as cur:
+        cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+        cur.execute('SELECT manifest_sha256,manifest FROM store.ingestion_runs WHERE run_id=%s',(run_id,))
+        record=cur.fetchone()
+        if record is None:raise ValueError('Project run has not been loaded')
+        digest,manifest=record
+        counts={}
+        for table in ['products','customers','orders','order_items','payments']:
+            cur.execute(sql.SQL('SELECT count(*) FROM store.{} WHERE run_id=%s').format(sql.Identifier(table)),(run_id,))
+            counts[table]=cur.fetchone()[0]
+        cur.execute('''SELECT coalesce(sum(net_items_amount) FILTER (WHERE order_status='completed'),0),
+                      min((ordered_at_utc AT TIME ZONE 'UTC')::date),max((ordered_at_utc AT TIME ZONE 'UTC')::date)
+                      FROM store.orders WHERE run_id=%s''',(run_id,))
+        revenue,first,last=cur.fetchone()
+    if first is None or last is None:raise ValueError('Source orders are empty')
+    return dict(run_id=run_id,counts=counts,expected_counts=manifest['expected_counts'],
+                source_manifest_sha256=digest.strip(),realized_item_revenue_egp=str(revenue),
+                min_date=first.isoformat(),max_date=last.isoformat(),date_range_days=(last-first).days+1)
+
+
+def read_warehouse(source):
+    from psycopg import sql
+    run_id=validate_run_id(source['run_id'])
+    with connect() as conn,conn.cursor() as cur:
+        cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+        cur.execute('SELECT source_manifest_sha256,model_version FROM warehouse.build_runs WHERE run_id=%s',(run_id,))
+        record=cur.fetchone()
+        if record is None:raise ValueError('Warehouse has no successful build for this run')
+        digest,version=record
+        counts={}
+        for table in ['dim_product','dim_customer','fact_sales']:
+            cur.execute(sql.SQL('SELECT count(*) FROM warehouse.{} WHERE run_id=%s').format(sql.Identifier(table)),(run_id,))
+            counts[table]=cur.fetchone()[0]
+        cur.execute('''SELECT count(DISTINCT order_id),coalesce(sum(realized_net_amount),0)
+                       FROM warehouse.fact_sales WHERE run_id=%s''',(run_id,))
+        distinct_orders,revenue=cur.fetchone()
+        cur.execute('SELECT count(*) FROM warehouse.dim_date WHERE full_date BETWEEN %s::date AND %s::date',
+                    (source['min_date'],source['max_date']))
+        dates=cur.fetchone()[0]
+    return dict(source=source,warehouse=dict(counts=counts,distinct_orders=distinct_orders,
+                source_manifest_sha256=digest.strip(),model_version=version,
+                realized_item_revenue_egp=str(revenue),date_range_days=dates))
+
+
+def verify_snapshots(snapshot):
+    source,warehouse=snapshot['source'],snapshot['warehouse']
+    if source['counts']!=source['expected_counts']:raise ValueError('Source counts differ from cumulative ingestion metadata')
+    for dim,entity in [('dim_product','products'),('dim_customer','customers'),('fact_sales','order_items')]:
+        if warehouse['counts'][dim]!=source['counts'][entity]:raise ValueError(f'Warehouse {dim} does not match source')
+    if warehouse['distinct_orders']!=source['counts']['orders']:raise ValueError('Warehouse distinct order count mismatch')
+    if warehouse['source_manifest_sha256']!=source['source_manifest_sha256']:raise ValueError('Warehouse/source baseline fingerprint mismatch')
+    if warehouse['date_range_days']!=source['date_range_days']:raise ValueError('Warehouse date range has missing days')
+    if Decimal(warehouse['realized_item_revenue_egp'])!=Decimal(source['realized_item_revenue_egp']):
+        raise ValueError('Warehouse/source realized item revenue mismatch')
+    result=dict(status='passed',run_id=source['run_id'],counts=source['counts'],
+                warehouse_counts=warehouse['counts'],distinct_orders=warehouse['distinct_orders'],
+                realized_item_revenue_egp=warehouse['realized_item_revenue_egp'],read_only=True)
+    print(json.dumps(result,indent=2))
+    return result
+
+
+======================================================================
+FILE: src/orchestration/incremental_pipeline.py
+======================================================================
+"""Five-stage prepared-file pipeline. Airflow imports these functions only at task runtime."""
+import csv
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+from decimal import Decimal
+from pathlib import Path
+from orchestration.diagnostics import validate_run_id
+
+ROOT=Path(__file__).resolve().parents[2]
+FIELDS=['order_id','line_number','asin','customer_id','date_key','order_status','quantity',
+        'realized_quantity','net_amount','realized_net_amount','currency','price_method','is_synthetic']
+INTEGER_FIELDS={'line_number','date_key','quantity','realized_quantity'}
+AMOUNT_FIELDS={'net_amount','realized_net_amount'}
+
+
+def sha(path):
+    h=hashlib.sha256()
+    with path.open('rb') as f:
+        for data in iter(lambda:f.read(1024*1024),b''):h.update(data)
+    return h.hexdigest()
+
+
+def paths(run_id,batch_id):
+    validate_run_id(run_id);validate_run_id(batch_id)
+    return (ROOT/'data/raw/incremental_runs'/run_id/batch_id,
+            ROOT/'data/processed/incremental_runs'/run_id/batch_id)
+
+
+def cli(relative,*args):
+    print(f'Running project stage: {relative}',flush=True)
+    subprocess.run([sys.executable,str(ROOT/relative),*args],cwd=ROOT,check=True)
+
+
+def raw_manifest(descriptor):
+    folder,_=paths(descriptor['run_id'],descriptor['batch_id'])
+    if sha(folder/'manifest.json')!=descriptor['raw_manifest_sha256']:
+        raise ValueError('Raw batch manifest changed between pipeline tasks')
+    result=json.loads((folder/'manifest.json').read_text(encoding='utf-8'))
+    if result.get('batch_type')!='new_orders_only' or result['parent_run_id']!=descriptor['run_id'] or result['batch_id']!=descriptor['batch_id']:
+        raise ValueError('Raw batch identity/type mismatch')
+    return folder,result
+
+
+def extract(run_id,batch_id):
+    folder,_=paths(run_id,batch_id)
+    if not folder.exists():
+        seed=1000+int(hashlib.sha256((run_id+':'+batch_id).encode()).hexdigest()[:8],16)%1000000000
+        cli('src/generate/generate_incremental_batch.py','--run-id',run_id,'--batch-id',batch_id,'--seed',str(seed))
+    else:print('Reusing the immutable prepared batch; no regeneration.',flush=True)
+    descriptor=dict(run_id=run_id,batch_id=batch_id,raw_manifest_sha256=sha(folder/'manifest.json'))
+    folder,manifest=raw_manifest(descriptor)
+    if not all((folder/name).is_file() for name in manifest['files']):raise FileNotFoundError('Batch input file missing')
+    print('Extract: CSV/JSONL inputs and the previously scraped product snapshot identified.',flush=True)
+    return descriptor
+
+
+def validate(descriptor):
+    folder,_=raw_manifest(descriptor)
+    sys.path.insert(0,str(ROOT/'src/generate'))
+    from validate_incremental_data import validate as validate_files
+    report=validate_files(folder)
+    if report['status']!='passed':raise ValueError('Raw input validation failed')
+    print(json.dumps(report,indent=2),flush=True)
+    return descriptor
+
+
+def canonical(values):
+    normalized=[]
+    for key,value in zip(FIELDS,values):
+        if key in INTEGER_FIELDS:value=str(int(value))
+        elif key in AMOUNT_FIELDS:value=format(Decimal(str(value)),'.2f')
+        elif key=='is_synthetic':value='true' if value is True or str(value).lower()=='true' else 'false'
+        else:value=str(value)
+        normalized.append(value)
+    return (json.dumps(normalized,separators=(',',':'),ensure_ascii=True)+'\n').encode()
+
+
+def transform(descriptor):
+    import pandas as pd
+    folder,manifest=raw_manifest(descriptor)
+    _,output=paths(descriptor['run_id'],descriptor['batch_id'])
+    options=dict(dtype=str,keep_default_na=False)
+    orders=pd.read_csv(folder/'orders.csv',**options)[['order_id','customer_id','ordered_at_utc','order_status','currency']]
+    customers=pd.read_csv(folder/'customers.csv',**options)[['customer_id']]
+    products=pd.read_csv(folder/'catalog_snapshot.csv',**options)[['asin','final_category']]
+    def join(left,right,key):
+        merged=left.merge(right,on=key,how='left',validate='many_to_one',indicator=True,sort=False)
+        if not merged['_merge'].eq('both').all():raise ValueError(f'Unmatched transform relationship: {key}')
+        return merged.drop(columns=['_merge'])
+    orders=join(orders,customers,'customer_id').rename(columns={'currency':'order_currency'})
+    output.mkdir(parents=True,exist_ok=True)
+    signature=hashlib.sha256();rows=0;realized_cents=0;first_order=None;last_order=None;last_key=None
+    with tempfile.TemporaryDirectory(prefix='.transform-',dir=output) as tmp:
+        candidate=Path(tmp)/'fact_candidates.csv'
+        with candidate.open('w',encoding='utf-8',newline='') as f:
+            writer=csv.writer(f);writer.writerow(FIELDS)
+            for items in pd.read_csv(folder/'order_items.csv',chunksize=100000,**options):
+                merged=join(join(items,orders,'order_id'),products,'asin')
+                if not merged['currency'].eq(merged['order_currency']).all():raise ValueError('Transform currency mismatch')
+                merged['date_key']=pd.to_datetime(merged['ordered_at_utc'],utc=True,errors='raise').dt.strftime('%Y%m%d')
+                merged['realized_quantity']=merged['quantity'].where(merged['order_status'].eq('completed'),'0')
+                merged['realized_net_amount']=merged['net_amount'].where(merged['order_status'].eq('completed'),'0.00')
+                for values in merged[FIELDS].itertuples(index=False,name=None):
+                    key=(str(values[0]),int(values[1]))
+                    if last_key is not None and key<=last_key:raise ValueError('Transform input is not ordered at unique line grain')
+                    last_key=key;first_order=first_order or key[0];last_order=key[0]
+                    writer.writerow(values);signature.update(canonical(values));rows+=1
+                    realized_cents+=int(Decimal(str(values[9]))*100)
+        if rows!=manifest['expected_counts']['order_items']:raise ValueError('Transform row count mismatch')
+        report=dict(status='passed',run_id=descriptor['run_id'],batch_id=descriptor['batch_id'],
+                    raw_manifest_sha256=descriptor['raw_manifest_sha256'],fact_rows=rows,
+                    first_order_id=first_order,last_order_id=last_order,
+                    realized_item_revenue_egp=format(Decimal(realized_cents)/100,'.2f'),
+                    fact_row_signature=signature.hexdigest(),candidate_sha256=sha(candidate),
+                    method='Pandas many-to-one joins with orders, customers and product snapshot; UTC date key and completed-only measures')
+        report_path=Path(tmp)/'transform_report.json';report_path.write_text(json.dumps(report,indent=2),encoding='utf-8')
+        candidate.replace(output/'fact_candidates.csv');report_path.replace(output/'transform_report.json')
+    print(json.dumps(report,indent=2),flush=True)
+    return descriptor
+
+
+def transformation(descriptor):
+    raw_manifest(descriptor)
+    _,output=paths(descriptor['run_id'],descriptor['batch_id'])
+    report=json.loads((output/'transform_report.json').read_text(encoding='utf-8'))
+    if (report['run_id'],report['batch_id'],report['raw_manifest_sha256'])!=(descriptor['run_id'],descriptor['batch_id'],descriptor['raw_manifest_sha256']):
+        raise ValueError('Transformation report belongs to different inputs')
+    if sha(output/'fact_candidates.csv')!=report['candidate_sha256']:raise ValueError('Transformed candidate artifact changed')
+    return report
+
+
+def load(descriptor):
+    report=transformation(descriptor)
+    # Retry-safe: store append and incremental warehouse build each have their own commit/checkpoint.
+    cli('src/load/load_incremental_batch.py','--run-id',descriptor['run_id'],'--batch-id',descriptor['batch_id'])
+    cli('src/warehouse/build_warehouse.py','--run-id',descriptor['run_id'],
+        '--first-order-id',report['first_order_id'],'--last-order-id',report['last_order_id'])
+    return descriptor
+
+
+def quality_check(descriptor):
+    from orchestration.diagnostics import connect
+    report=transformation(descriptor)
+    run_id=descriptor['run_id']
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute('SELECT manifest_sha256 FROM store.incremental_batches WHERE run_id=%s AND batch_id=%s',(run_id,descriptor['batch_id']))
+            ledger=cur.fetchone()
+            if ledger is None or ledger[0].strip()!=descriptor['raw_manifest_sha256']:raise ValueError('Batch ledger fingerprint mismatch')
+            cur.execute('SELECT manifest_sha256,manifest FROM store.ingestion_runs WHERE run_id=%s',(run_id,))
+            src_row=cur.fetchone()
+            if src_row is None:raise ValueError('Project run has not been loaded')
+            src_digest,src_manifest=src_row
+            cur.execute('SELECT source_manifest_sha256,model_version FROM warehouse.build_runs WHERE run_id=%s',(run_id,))
+            wh_row=cur.fetchone()
+            if wh_row is None or wh_row[0].strip()!=src_digest.strip():
+                raise ValueError('Warehouse/source baseline fingerprint mismatch')
+            cur.execute('SELECT cumulative_counts FROM store.pipeline_state WHERE run_id=%s',(run_id,))
+            pstate=cur.fetchone()
+            if pstate and pstate[0]!=src_manifest['expected_counts']:
+                raise ValueError('Pipeline state counts differ from cumulative ingestion metadata')
+        signature=hashlib.sha256();rows=0
+        with conn.cursor(name='verify_pipeline_fact_rows') as cur:
+            cur.execute('''SELECT f.order_id,f.line_number,p.asin,c.customer_id,f.date_key,f.order_status,
+                f.quantity,f.realized_quantity,f.net_amount,f.realized_net_amount,f.currency,f.price_method,f.is_synthetic
+                FROM warehouse.fact_sales f
+                JOIN warehouse.dim_product p ON p.run_id=f.run_id AND p.product_key=f.product_key
+                JOIN warehouse.dim_customer c ON c.run_id=f.run_id AND c.customer_key=f.customer_key
+                WHERE f.run_id=%s AND f.order_id BETWEEN %s AND %s ORDER BY f.order_id,f.line_number''',
+                (run_id,report['first_order_id'],report['last_order_id']))
+            while True:
+                records=cur.fetchmany(10000)
+                if not records:break
+                for record in records:signature.update(canonical(record));rows+=1
+    if rows!=report['fact_rows'] or signature.hexdigest()!=report['fact_row_signature']:
+        raise ValueError('Warehouse line-level values differ from the Pandas transformed candidate rows')
+    result=dict(status='passed',run_id=run_id,batch_id=descriptor['batch_id'],
+                pandas_candidate_rows_verified=rows,batch_realized_item_revenue_egp=report['realized_item_revenue_egp'],
+                cumulative_counts=src_manifest['expected_counts'],
+                verification_mode='incremental_fast_path',verification_read_only=True)
+    _,output=paths(run_id,descriptor['batch_id'])
+    (output/'pipeline_quality_report.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
+    print(json.dumps(result,indent=2),flush=True)
+    return result
+
+
+======================================================================
+FILE: src/orchestration/kafka_stream.py
+======================================================================
+"""Publish and consume immutable incremental batches through Kafka."""
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from orchestration import incremental_pipeline as pipeline
+
+TOPIC = "ecommerce.incremental.v1"
+GROUP = "ecommerce-warehouse-v1"
+MAX_MESSAGE = 900_000
+MAX_UNPACKED = 32 * 1024 * 1024
+DATA_FILES = {
+    "catalog_snapshot.csv", "product_price_anchors.csv", "customers.csv",
+    "orders.csv", "order_items.csv", "payments.jsonl",
+}
+FILES = DATA_FILES | {"manifest.json"}
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def pack(folder):
+    if sum((folder / name).stat().st_size for name in FILES) > MAX_UNPACKED:
+        raise ValueError("Raw batch too large; generate a smaller batch")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in sorted(FILES):
+            archive.writestr(name, (folder / name).read_bytes())
+    payload = buffer.getvalue()
+    if len(payload) > MAX_MESSAGE:
+        raise ValueError("Kafka payload too large; generate a smaller batch")
+    return payload
+
+
+def unpack(payload, key):
+    if len(payload) > MAX_MESSAGE:
+        raise ValueError("Oversized Kafka payload")
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        members = archive.infolist()
+        if (len(members) != len(FILES) or {i.filename for i in members} != FILES
+                or sum(i.file_size for i in members) > MAX_UNPACKED):
+            raise ValueError("Unexpected batch archive contents")
+        files = {name: archive.read(name) for name in FILES}
+    manifest = json.loads(files["manifest.json"])
+    run_id, batch_id = manifest["parent_run_id"], manifest["batch_id"]
+    for identity in (run_id, batch_id):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", identity):
+            raise ValueError("Invalid batch identity")
+    if (key != run_id.encode() or manifest["batch_type"] != "new_orders_only"
+            or set(manifest["files"]) != DATA_FILES):
+        raise ValueError("Kafka key or batch manifest mismatch")
+    for name in DATA_FILES:
+        metadata = manifest["files"][name]
+        if (digest(files[name]) != metadata["sha256"]
+                or len(files[name]) != metadata["bytes"]):
+            raise ValueError(f"Kafka payload differs from manifest: {name}")
+    return files, dict(run_id=run_id, batch_id=batch_id,
+                       raw_manifest_sha256=digest(files["manifest.json"]))
+
+
+def restore(files, folder):
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    if not folder.exists():
+        with tempfile.TemporaryDirectory(prefix=".kafka-", dir=folder.parent) as temp:
+            staged = Path(temp) / "batch"
+            staged.mkdir()
+            for name, data in files.items():
+                (staged / name).write_bytes(data)
+            staged.rename(folder)
+    for name, data in files.items():
+        if pipeline.sha(folder / name) != digest(data):
+            raise ValueError(f"Local batch differs from Kafka payload: {name}")
+
+
+def process(payload, key):
+    files, descriptor = unpack(payload, key)
+    folder, _ = pipeline.paths(descriptor["run_id"], descriptor["batch_id"])
+    restore(files, folder)
+    pipeline.validate(descriptor)
+    pipeline.transform(descriptor)
+    pipeline.load(descriptor)
+    return pipeline.quality_check(descriptor)
+
+
+def publish(args):
+    from confluent_kafka import Producer
+    descriptor = pipeline.extract(args.run_id, args.batch_id)
+    pipeline.validate(descriptor)
+    folder, _ = pipeline.paths(args.run_id, args.batch_id)
+    payload = pack(folder)
+    key = args.run_id.encode()
+    _, packed = unpack(payload, key)
+    if packed != descriptor:
+        raise ValueError("Prepared manifest changed during packaging")
+    producer = Producer({"bootstrap.servers": args.broker,
+                         "enable.idempotence": True, "acks": "all",
+                         "message.timeout.ms": 30_000})
+    deliveries = []
+    producer.produce(args.topic, key=key, value=payload,
+                     on_delivery=lambda error, message: deliveries.append((error, message)))
+    if producer.flush(35) or len(deliveries) != 1 or deliveries[0][0] is not None:
+        raise RuntimeError(f"Kafka delivery not confirmed: {deliveries}")
+    message = deliveries[0][1]
+    print(json.dumps(dict(**descriptor, bytes=len(payload),
+                          partition=message.partition(), offset=message.offset())))
+
+
+def consume_one(consumer, message):
+    if message.error():
+        raise RuntimeError(str(message.error()))
+    report = process(message.value(), message.key())
+    commits = consumer.commit(message=message, asynchronous=False)
+    if not commits or any(partition.error is not None for partition in commits):
+        raise RuntimeError(f"Kafka offset commit failed: {commits}")
+    print(json.dumps(dict(batch_id=report["batch_id"], status="offset_committed",
+                          partition=message.partition(), offset=message.offset())), flush=True)
+
+
+def consume(args):
+    from confluent_kafka import Consumer
+    from dotenv import load_dotenv
+    # Warehouse diagnostics normally receive these from the Airflow container.
+    load_dotenv(pipeline.ROOT / ".env")
+    os.environ.setdefault("POSTGRES_HOST", "127.0.0.1")
+    os.environ.setdefault("POSTGRES_PORT", "5433")
+    for name in ("POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"):
+        if not os.environ.get(name):
+            raise ValueError(f"Missing configuration: {name}")
+    consumer = Consumer({"bootstrap.servers": args.broker, "group.id": args.group,
+                         "enable.auto.commit": False, "enable.auto.offset.store": False,
+                         "auto.offset.reset": "earliest", "max.poll.interval.ms": 1_800_000})
+    try:
+        consumer.subscribe([args.topic])
+        print(f"Listening: {args.topic} / {args.group}", flush=True)
+        while True:
+            message = consumer.poll(1)
+            if message is not None:
+                consume_one(consumer, message)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        consumer.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--broker", default="127.0.0.1:9092")
+    parser.add_argument("--topic", default=TOPIC)
+    commands = parser.add_subparsers(dest="action", required=True)
+    send = commands.add_parser("publish")
+    send.add_argument("--run-id", required=True)
+    send.add_argument("--batch-id", required=True)
+    listen = commands.add_parser("consume")
+    listen.add_argument("--group", default=GROUP)
+    args = parser.parse_args()
+    {"publish": publish, "consume": consume}[args.action](args)
+
+
+if __name__ == "__main__":
+    main()
+
+
+======================================================================
+FILE: src/orchestration/recovery_check.py
+======================================================================
+"""A read-only retry demonstration, separate from business ingestion."""
+import json
+from datetime import timezone
+from orchestration.diagnostics import connect,read_store,read_warehouse,verify_snapshots,validate_run_id
+
+
+def capture_snapshot(run_id):
+    validate_run_id(run_id)
+    source=read_store(run_id)
+    warehouse=read_warehouse(source)
+    summary=verify_snapshots(warehouse)
+    with connect() as conn,conn.cursor() as cur:
+        cur.execute('SELECT last_ordered_at_utc,id_maxima,cumulative_counts FROM store.pipeline_state WHERE run_id=%s',(run_id,))
+        state=cur.fetchone()
+        if state is None:raise ValueError('Expected committed incremental pipeline state')
+        cur.execute('SELECT count(*) FROM store.incremental_batches WHERE run_id=%s',(run_id,))
+        batch_count=cur.fetchone()[0]
+    return dict(project=summary,source_manifest_sha256=source['source_manifest_sha256'],
+                date_range_days=warehouse['warehouse']['date_range_days'],incremental_batches=batch_count,
+                watermark_utc=state[0].astimezone(timezone.utc).isoformat(),id_maxima=state[1],cumulative_counts=state[2])
+
+
+def transient_attempt(before,attempt):
+    if type(attempt) is not int or attempt<1:raise ValueError('Invalid Airflow task attempt number')
+    print(f'Recovery demonstration: task attempt {attempt}',flush=True)
+    if attempt==1:
+        raise RuntimeError('INTENTIONAL TRANSIENT FAILURE: first attempt only. Airflow should retry automatically; no business database writes were attempted.')
+    print('Retry attempt reached; continuing without generating or loading data.',flush=True)
+    return dict(before=before,successful_attempt=attempt)
+
+
+def confirm_recovery(retry_result):
+    before=retry_result['before']
+    if retry_result['successful_attempt']<2:raise ValueError('A second task attempt was not observed')
+    after=capture_snapshot(before['project']['run_id'])
+    if after!=before:raise ValueError('Project counts, revenue, provenance or committed pipeline state changed during recovery check')
+    result=dict(status='passed',run_id=before['project']['run_id'],successful_attempt=retry_result['successful_attempt'],
+                counts=after['project']['counts'],realized_item_revenue_egp=after['project']['realized_item_revenue_egp'],
+                watermark_utc=after['watermark_utc'],business_state_unchanged=True,verification_read_only=True)
+    print(json.dumps(result,indent=2),flush=True)
+    return result
+
+
+======================================================================
+FILE: src/warehouse/build_warehouse.py
+======================================================================
+"""Build a checked, run-scoped line-grain sales star from the loaded store tables."""
+import argparse
+import json
+import os
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import psycopg
+from psycopg import sql
+from dotenv import dotenv_values
+
+ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/'src'/'load'))
+from load_store_data import check_database
+MODEL_VERSION='1.1.0'
+
+
+def build(cur,run_id):
+    # Same lock as store loader: no overlapping project load/build operations.
+    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended('ecommerce_store_loader_v1',0))")
+    cur.execute('SELECT manifest_sha256,manifest FROM store.ingestion_runs WHERE run_id=%s FOR SHARE',(run_id,))
+    source=cur.fetchone()
+    if source is None:
+        raise ValueError('Run has not been loaded into store.ingestion_runs')
+    source_hash,manifest=source
+    print('Checking loaded source tables...',flush=True)
+    source_result=check_database(cur,run_id,manifest['expected_counts'])
+    cur.execute((ROOT/'sql/005_warehouse_schema.sql').read_text(encoding='utf-8'))
+    cur.execute((ROOT/'sql/011_location_reporting.sql').read_text(encoding='utf-8'))
+    cur.execute('SELECT source_manifest_sha256,model_version FROM warehouse.build_runs WHERE run_id=%s',(run_id,))
+    previous=cur.fetchone()
+    if previous and (previous[0].strip()!=source_hash.strip() or previous[1] not in ('1.0.0',MODEL_VERSION)):
+        raise ValueError('Existing build uses a different source manifest or model version; migration required')
+    cur.execute('CREATE TEMP TABLE _warehouse_context(run_id text PRIMARY KEY) ON COMMIT DROP')
+    cur.execute('INSERT INTO _warehouse_context VALUES (%s)',(run_id,))
+    print('Building dimensions and FactSales...',flush=True)
+    cur.execute((ROOT/'sql/006_build_warehouse.sql').read_text(encoding='utf-8'))
+    inserted=[]
+    while True:
+        inserted.append(cur.rowcount)
+        if not cur.nextset():
+            break
+    if len(inserted)!=5 or any(n<0 for n in inserted):
+        raise ValueError('Unexpected transformation SQL result sets')
+    added=dict(zip(['dim_date','dim_product','dim_location','dim_customer','fact_sales'],inserted))
+    counts={}
+    for table,expected_key in [('dim_product','products'),('dim_customer','customers'),('fact_sales','order_items')]:
+        cur.execute(sql.SQL('SELECT count(*) FROM warehouse.{} WHERE run_id=%s').format(sql.Identifier(table)),(run_id,))
+        counts[table]=cur.fetchone()[0]
+        if counts[table]!=manifest['expected_counts'][expected_key]:
+            raise ValueError(f'{table}: source/warehouse row counts differ')
+    cur.execute('''WITH bounds AS (
+        SELECT min((ordered_at_utc AT TIME ZONE 'UTC')::date) lo,
+               max((ordered_at_utc AT TIME ZONE 'UTC')::date) hi
+        FROM store.orders WHERE run_id=%s
+    ) SELECT (SELECT count(*) FROM warehouse.dim_date,bounds WHERE full_date BETWEEN lo AND hi),
+             hi-lo+1 FROM bounds''',(run_id,))
+    date_count,expected_dates=cur.fetchone()
+    if date_count!=expected_dates:
+        raise ValueError('Date dimension is not continuous over order date range')
+    counts['dim_date_in_run_range']=date_count
+    print('Checking dimensions, every fact row and revenue reconciliation...',flush=True)
+    cur.execute((ROOT/'sql/007_warehouse_quality.sql').read_text(encoding='utf-8'))
+    invalid=dict(zip(['invalid_products','invalid_customers','invalid_sales','invalid_dates'],cur.fetchone()))
+    cur.execute("""SELECT count(*) FROM warehouse.dim_customer c
+        LEFT JOIN warehouse.dim_location l ON l.location_key=c.location_key
+        WHERE c.run_id=%s AND (l.location_key IS NULL OR
+        ROW(l.city,l.country) IS DISTINCT FROM ROW(c.city,c.country))""",(run_id,))
+    invalid['invalid_locations']=cur.fetchone()[0]
+    if any(invalid.values()):
+        raise ValueError(f'Warehouse quality failure: {invalid}')
+    cur.execute('''SELECT count(*),count(DISTINCT order_id),sum(realized_quantity),sum(realized_net_amount)
+                   FROM warehouse.fact_sales WHERE run_id=%s''',(run_id,))
+    line_count,order_count,units,revenue=cur.fetchone()
+    if order_count!=manifest['expected_counts']['orders']:
+        raise ValueError('Warehouse distinct order count mismatch')
+    cur.execute('''SELECT coalesce(sum(net_items_amount),0) FROM store.orders
+                   WHERE run_id=%s AND order_status='completed' ''',(run_id,))
+    source_revenue=cur.fetchone()[0]
+    if revenue!=source_revenue:
+        raise ValueError('Warehouse realized revenue differs from completed store orders')
+    cur.execute('''INSERT INTO warehouse.build_runs(run_id,source_manifest_sha256,model_version)
+                   VALUES (%s,%s,%s) ON CONFLICT (run_id) DO UPDATE SET checked_at_utc=CURRENT_TIMESTAMP, model_version=EXCLUDED.model_version''',
+                (run_id,source_hash,MODEL_VERSION))
+    return dict(run_id=run_id,status='already_built' if previous and not any(added.values()) else 'built',
+                rows_added=added,counts=counts,quality=invalid,distinct_orders=order_count,
+                realized_units=int(units),realized_item_revenue_egp=str(revenue),
+                completed_source_item_revenue_egp=str(source_revenue),revenue_reconciled=True,
+                model_version=MODEL_VERSION,source_invalid_orders=source_result['invalid_orders'])
+
+
+def emit_dashboard_signal(result):
+    """Update the lightweight dashboard signal file (in writable data/) when warehouse data changes."""
+    signal_path=ROOT/'data'/'.pipeline_signal.json'
+    rows_added=sum((result.get('rows_added') or {}).values())
+    if result.get('status')!='built' and rows_added==0 and signal_path.exists():
+        return
+    try:
+        signal_path.parent.mkdir(parents=True,exist_ok=True)
+        payload={
+            'run_id':result.get('run_id'),
+            'status':result.get('status'),
+            'rows_added':rows_added,
+            'fact_rows':(result.get('counts') or {}).get('fact_sales',0),
+            'realized_item_revenue_egp':result.get('realized_item_revenue_egp'),
+            'updated_at_utc':datetime.now(timezone.utc).isoformat(),
+        }
+        signal_path.write_text(json.dumps(payload,indent=2),encoding='utf-8')
+    except OSError:
+        pass
+
+
+def build_incremental(cur,run_id,first_order_id,last_order_id):
+    """Fast-path incremental warehouse build and verification scoped to one order_id range."""
+    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended('ecommerce_store_loader_v1',0))")
+    cur.execute('SELECT manifest_sha256,manifest FROM store.ingestion_runs WHERE run_id=%s FOR SHARE',(run_id,))
+    source=cur.fetchone()
+    if source is None:
+        raise ValueError('Run has not been loaded into store.ingestion_runs')
+    source_hash,manifest=source
+    cur.execute((ROOT/'sql/005_warehouse_schema.sql').read_text(encoding='utf-8'))
+    cur.execute((ROOT/'sql/011_location_reporting.sql').read_text(encoding='utf-8'))
+    cur.execute('SELECT source_manifest_sha256,model_version FROM warehouse.build_runs WHERE run_id=%s',(run_id,))
+    previous=cur.fetchone()
+    if previous is None:
+        return build(cur,run_id)
+    if previous[0].strip()!=source_hash.strip() or previous[1] not in ('1.0.0',MODEL_VERSION):
+        raise ValueError('Existing build uses a different source manifest or model version; migration required')
+
+    print(f'Incremental fast-path build for orders {first_order_id}..{last_order_id}...',flush=True)
+    added={}
+
+    cur.execute('''INSERT INTO warehouse.dim_date
+        (date_key,full_date,calendar_year,calendar_quarter,month_number,month_name,
+         day_of_month,iso_day_of_week,day_name,iso_week,iso_year)
+        SELECT extract(year FROM d)::integer*10000+extract(month FROM d)::integer*100+extract(day FROM d)::integer,
+               d::date,extract(year FROM d)::smallint,extract(quarter FROM d)::smallint,extract(month FROM d)::smallint,
+               (ARRAY['January','February','March','April','May','June','July','August','September','October','November','December'])[extract(month FROM d)::integer],
+               extract(day FROM d)::smallint,extract(isodow FROM d)::smallint,
+               (ARRAY['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'])[extract(isodow FROM d)::integer],
+               extract(week FROM d)::smallint,extract(isoyear FROM d)::smallint
+        FROM generate_series(
+            (SELECT min((ordered_at_utc AT TIME ZONE 'UTC')::date)::timestamp FROM store.orders WHERE run_id=%s AND order_id BETWEEN %s AND %s),
+            (SELECT max((ordered_at_utc AT TIME ZONE 'UTC')::date)::timestamp FROM store.orders WHERE run_id=%s AND order_id BETWEEN %s AND %s),
+            interval '1 day') AS days(d)
+        WHERE NOT EXISTS (SELECT 1 FROM warehouse.dim_date x WHERE x.full_date=d::date)
+        ON CONFLICT (full_date) DO NOTHING''',(run_id,first_order_id,last_order_id,run_id,first_order_id,last_order_id))
+    added['dim_date']=cur.rowcount
+
+    cur.execute('''INSERT INTO warehouse.dim_product
+        (run_id,asin,product_name,category,observed_price,observed_currency,observed_rating,observed_ratings_count,
+         simulation_anchor_price,simulation_anchor_method)
+        SELECT DISTINCT p.run_id,p.asin,p.product_name,p.category,p.source_price,p.source_currency,p.source_rating,p.source_ratings_count,
+               p.anchor_price,p.anchor_method
+        FROM store.order_items i
+        JOIN store.products p ON p.run_id=i.run_id AND p.asin=i.asin
+        WHERE i.run_id=%s AND i.order_id BETWEEN %s AND %s
+        AND NOT EXISTS (SELECT 1 FROM warehouse.dim_product d WHERE d.run_id=p.run_id AND d.asin=p.asin)
+        ON CONFLICT (run_id,asin) DO NOTHING''',(run_id,first_order_id,last_order_id))
+    added['dim_product']=cur.rowcount
+
+    cur.execute('''INSERT INTO warehouse.dim_location (city,country)
+        SELECT DISTINCT c.city,c.country
+        FROM store.orders o
+        JOIN store.customers c ON c.run_id=o.run_id AND c.customer_id=o.customer_id
+        WHERE o.run_id=%s AND o.order_id BETWEEN %s AND %s
+        ORDER BY c.country,c.city
+        ON CONFLICT (country,city) DO NOTHING''',(run_id,first_order_id,last_order_id))
+    added['dim_location']=cur.rowcount
+
+    cur.execute('''INSERT INTO warehouse.dim_customer
+        (run_id,customer_id,customer_name,email,city,country,registered_at_utc,is_synthetic,location_key)
+        SELECT DISTINCT c.run_id,c.customer_id,c.customer_name,c.email,c.city,c.country,c.registered_at_utc,c.is_synthetic,l.location_key
+        FROM store.orders o
+        JOIN store.customers c ON c.run_id=o.run_id AND c.customer_id=o.customer_id
+        JOIN warehouse.dim_location l ON l.city=c.city AND l.country=c.country
+        WHERE o.run_id=%s AND o.order_id BETWEEN %s AND %s
+        AND NOT EXISTS (SELECT 1 FROM warehouse.dim_customer d WHERE d.run_id=c.run_id AND d.customer_id=c.customer_id)
+        ON CONFLICT (run_id,customer_id) DO NOTHING''',(run_id,first_order_id,last_order_id))
+    added['dim_customer']=cur.rowcount
+
+    cur.execute('''INSERT INTO warehouse.fact_sales
+        (run_id,order_id,line_number,product_key,customer_key,date_key,ordered_at_utc,order_status,payment_status,
+         quantity,realized_quantity,unit_price,discount_percent,gross_amount,discount_amount,net_amount,
+         realized_net_amount,currency,price_method,is_synthetic)
+        SELECT i.run_id,i.order_id,i.line_number,p.product_key,c.customer_key,
+               extract(year FROM o.ordered_at_utc AT TIME ZONE 'UTC')::integer*10000+
+               extract(month FROM o.ordered_at_utc AT TIME ZONE 'UTC')::integer*100+
+               extract(day FROM o.ordered_at_utc AT TIME ZONE 'UTC')::integer,
+               o.ordered_at_utc,o.order_status,pay.payment_status,i.quantity,
+               CASE WHEN o.order_status='completed' THEN i.quantity ELSE 0 END,
+               i.unit_price,i.discount_percent,i.gross_amount,i.discount_amount,i.net_amount,
+               CASE WHEN o.order_status='completed' THEN i.net_amount ELSE 0 END,
+               i.currency,i.price_method,i.is_synthetic
+        FROM store.order_items i
+        JOIN store.orders o ON o.run_id=i.run_id AND o.order_id=i.order_id
+        JOIN store.payments pay ON pay.run_id=o.run_id AND pay.order_id=o.order_id
+        JOIN warehouse.dim_product p ON p.run_id=i.run_id AND p.asin=i.asin
+        JOIN warehouse.dim_customer c ON c.run_id=o.run_id AND c.customer_id=o.customer_id
+        WHERE i.run_id=%s AND i.order_id BETWEEN %s AND %s
+        AND NOT EXISTS (SELECT 1 FROM warehouse.fact_sales f WHERE f.run_id=i.run_id AND f.order_id=i.order_id AND f.line_number=i.line_number)
+        ON CONFLICT (run_id,order_id,line_number) DO NOTHING''',(run_id,first_order_id,last_order_id))
+    added['fact_sales']=cur.rowcount
+
+    print('Checking incremental batch rows, locations and revenue reconciliation...',flush=True)
+    cur.execute('''SELECT count(*) FROM warehouse.fact_sales f
+        JOIN warehouse.dim_product p ON p.run_id=f.run_id AND p.product_key=f.product_key
+        JOIN warehouse.dim_customer c ON c.run_id=f.run_id AND c.customer_key=f.customer_key
+        JOIN warehouse.dim_date d ON d.date_key=f.date_key
+        JOIN store.order_items i ON i.run_id=f.run_id AND i.order_id=f.order_id AND i.line_number=f.line_number
+        JOIN store.orders o ON o.run_id=i.run_id AND o.order_id=i.order_id
+        JOIN store.payments pay ON pay.run_id=o.run_id AND pay.order_id=o.order_id
+        WHERE f.run_id=%s AND f.order_id BETWEEN %s AND %s
+        AND ROW(p.asin,c.customer_id,d.full_date,f.ordered_at_utc,f.order_status,f.payment_status,
+                f.quantity,f.realized_quantity,f.unit_price,f.discount_percent,f.gross_amount,f.discount_amount,
+                f.net_amount,f.realized_net_amount,f.currency,f.price_method,f.is_synthetic)
+            IS DISTINCT FROM ROW(i.asin,o.customer_id,(o.ordered_at_utc AT TIME ZONE 'UTC')::date,o.ordered_at_utc,o.order_status,pay.payment_status,
+                                 i.quantity,CASE WHEN o.order_status='completed' THEN i.quantity ELSE 0 END,
+                                 i.unit_price,i.discount_percent,i.gross_amount,i.discount_amount,i.net_amount,
+                                 CASE WHEN o.order_status='completed' THEN i.net_amount ELSE 0 END,i.currency,i.price_method,i.is_synthetic)''',
+                (run_id,first_order_id,last_order_id))
+    invalid_sales=cur.fetchone()[0]
+    if invalid_sales:
+        raise ValueError(f'Incremental warehouse quality failure: invalid_sales={invalid_sales}')
+
+    cur.execute('''SELECT count(*),count(DISTINCT order_id),coalesce(sum(realized_quantity),0),coalesce(sum(realized_net_amount),0)
+                   FROM warehouse.fact_sales WHERE run_id=%s AND order_id BETWEEN %s AND %s''',
+                (run_id,first_order_id,last_order_id))
+    batch_lines,batch_orders,batch_units,batch_revenue=cur.fetchone()
+    cur.execute('''SELECT count(*) FROM store.order_items WHERE run_id=%s AND order_id BETWEEN %s AND %s''',
+                (run_id,first_order_id,last_order_id))
+    expected_batch_lines=cur.fetchone()[0]
+    if batch_lines!=expected_batch_lines:
+        raise ValueError('Incremental batch fact_sales/order_items row count mismatch')
+    cur.execute('''SELECT count(*),coalesce(sum(net_items_amount) FILTER (WHERE order_status='completed'),0)
+                   FROM store.orders WHERE run_id=%s AND order_id BETWEEN %s AND %s''',
+                (run_id,first_order_id,last_order_id))
+    expected_batch_orders,source_batch_revenue=cur.fetchone()
+    if batch_orders!=expected_batch_orders:
+        raise ValueError('Incremental batch distinct order count mismatch')
+    if batch_revenue!=source_batch_revenue:
+        raise ValueError('Incremental batch realized revenue differs from completed store orders')
+
+    cur.execute('''INSERT INTO warehouse.build_runs(run_id,source_manifest_sha256,model_version)
+                   VALUES (%s,%s,%s) ON CONFLICT (run_id) DO UPDATE SET checked_at_utc=CURRENT_TIMESTAMP, model_version=EXCLUDED.model_version''',
+                (run_id,source_hash,MODEL_VERSION))
+    return dict(run_id=run_id,mode='incremental',order_range=[first_order_id,last_order_id],
+                status='already_built' if not any(added.values()) else 'built',
+                rows_added=added,counts=dict(fact_sales=manifest['expected_counts']['order_items'],batch_fact_sales=batch_lines),
+                quality=dict(invalid_sales=invalid_sales),distinct_orders=batch_orders,
+                realized_units=int(batch_units),realized_item_revenue_egp=str(batch_revenue),
+                completed_source_item_revenue_egp=str(source_batch_revenue),revenue_reconciled=True,
+                model_version=MODEL_VERSION)
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--run-id',required=True)
+    p.add_argument('--first-order-id',default=None)
+    p.add_argument('--last-order-id',default=None)
+    args=p.parse_args()
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}',args.run_id):
+        raise ValueError('Invalid run-id')
+    if bool(args.first_order_id)!=bool(args.last_order_id):
+        raise ValueError('Both --first-order-id and --last-order-id must be provided together')
+    config={**dotenv_values(ROOT/'.env'),**os.environ}
+    for key in ['POSTGRES_DB','POSTGRES_USER','POSTGRES_PASSWORD']:
+        if not config.get(key):raise ValueError(f'Missing configuration: {key}')
+    with psycopg.connect(host=config.get('POSTGRES_HOST','127.0.0.1'),port=int(config.get('POSTGRES_PORT','5433')),
+                         dbname=config['POSTGRES_DB'],user=config['POSTGRES_USER'],password=config['POSTGRES_PASSWORD'],
+                         connect_timeout=10) as conn:
+        with conn.cursor() as cur:
+            if args.first_order_id and args.last_order_id:
+                result=build_incremental(cur,args.run_id,args.first_order_id,args.last_order_id)
+            else:
+                result=build(cur,args.run_id)
+    result['committed']=True
+    emit_dashboard_signal(result)
+    print(json.dumps(result,indent=2))
+    print('Warehouse build committed successfully.')
+
+if __name__=='__main__':
+    main()
+
+
+======================================================================
+FILE: src/warehouse/migrate_location_model.py
+======================================================================
+"""Migrate an existing run atomically, checking keys, fact rows and reporting totals."""
+import argparse
+import json
+import os
+from pathlib import Path
+import psycopg
+from dotenv import dotenv_values
+from build_warehouse import build, ROOT
+
+
+def migrate(cur, run_id):
+    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended('ecommerce_store_loader_v1',0))")
+    cur.execute('SELECT 1 FROM warehouse.build_runs WHERE run_id=%s',(run_id,))
+    if cur.fetchone() is None:
+        raise ValueError('Migration requires an existing warehouse build')
+    # Actual rows, not only aggregates: EXCEPT ALL below catches any changed line.
+    cur.execute('CREATE TEMP TABLE _before_facts ON COMMIT DROP AS SELECT * FROM warehouse.fact_sales WHERE run_id=%s',(run_id,))
+    cur.execute('CREATE TEMP TABLE _before_customers ON COMMIT DROP AS SELECT customer_key,customer_id FROM warehouse.dim_customer WHERE run_id=%s',(run_id,))
+    cur.execute('CREATE TEMP TABLE _before_products ON COMMIT DROP AS SELECT product_key,asin FROM warehouse.dim_product WHERE run_id=%s',(run_id,))
+    result=build(cur,run_id)
+    for name,query in [
+        ('facts','SELECT * FROM warehouse.fact_sales WHERE run_id=%s'),
+        ('customers','SELECT customer_key,customer_id FROM warehouse.dim_customer WHERE run_id=%s'),
+        ('products','SELECT product_key,asin FROM warehouse.dim_product WHERE run_id=%s')]:
+        cur.execute(f'''SELECT EXISTS(
+            (SELECT * FROM _before_{name} EXCEPT ALL {query})
+            UNION ALL ({query} EXCEPT ALL SELECT * FROM _before_{name}))''',(run_id,run_id))
+        if cur.fetchone()[0]:
+            raise ValueError(f'Migration changed existing {name}; transaction will roll back')
+    cur.execute('''SELECT count(*),coalesce(sum(realized_net_amount),0)
+        FROM reporting.fact_sales f
+        JOIN reporting.dim_customer c ON c.customer_key=f.customer_key AND c.run_id=f.run_id
+        JOIN reporting.dim_location l ON l.location_key=c.location_key
+        JOIN reporting.dim_product p ON p.product_key=f.product_key AND p.run_id=f.run_id
+        JOIN reporting.dim_date d ON d.date_key=f.date_key
+        WHERE f.run_id=%s''',(run_id,))
+    count,revenue=cur.fetchone()
+    if count!=result['counts']['fact_sales'] or str(revenue)!=result['realized_item_revenue_egp']:
+        raise ValueError('Reporting joins changed sales count/revenue')
+    result.update(existing_fact_rows_unchanged=True,dimension_keys_preserved=True,
+                  reporting_joins_reconciled=True)
+    return result
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--run-id',required=True)
+    args=parser.parse_args()
+    config={**dotenv_values(ROOT/'.env'),**os.environ}
+    for key in ['POSTGRES_DB','POSTGRES_USER','POSTGRES_PASSWORD']:
+        if not config.get(key): raise ValueError(f'Missing configuration: {key}')
+    with psycopg.connect(host=config.get('POSTGRES_HOST','127.0.0.1'),
+        port=int(config.get('POSTGRES_PORT','5433')),dbname=config['POSTGRES_DB'],
+        user=config['POSTGRES_USER'],password=config['POSTGRES_PASSWORD'],connect_timeout=10) as conn:
+        with conn.cursor() as cur:
+            result=migrate(cur,args.run_id)
+    result['committed']=True
+    print(json.dumps(result,indent=2))
+
+if __name__=='__main__':main()
+
+

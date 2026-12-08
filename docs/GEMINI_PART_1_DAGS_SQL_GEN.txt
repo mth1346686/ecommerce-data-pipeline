@@ -1,0 +1,2141 @@
+# GEMINI_PART_1_DAGS_SQL_GEN.txt (24 files)
+
+=== FILE INDEX ===
+- airflow/dags/ecommerce_connection_check.py
+- airflow/dags/ecommerce_incremental_pipeline.py
+- airflow/dags/ecommerce_kafka_pipeline.py
+- airflow/dags/ecommerce_recovery_check.py
+- sql/001_products.sql
+- sql/003_synthetic_store.sql
+- sql/004_verify_store.sql
+- sql/005_warehouse_schema.sql
+- sql/006_build_warehouse.sql
+- sql/007_warehouse_quality.sql
+- sql/008_warehouse_review.sql
+- sql/009_incremental_batches.sql
+- sql/010_review_incremental.sql
+- sql/011_location_reporting.sql
+- src/extract/collect_amazon_batch.py
+- src/extract/collect_amazon_catalog.py
+- src/extract/parse_amazon_html.py
+- src/extract/probe_amazon.py
+- src/extract/probe_browser.py
+- src/extract/probe_chrome.py
+- src/generate/generate_incremental_batch.py
+- src/generate/generate_store_data.py
+- src/generate/validate_incremental_data.py
+- src/generate/validate_store_data.py
+
+======================================================================
+FILE: airflow/dags/ecommerce_connection_check.py
+======================================================================
+"""Manual, read-only Airflow environment check for the existing ecommerce project."""
+from datetime import datetime,timedelta,timezone
+from airflow.sdk import DAG,Param,task,get_current_context
+
+
+def project_run():
+    from orchestration.diagnostics import validate_run_id
+    return validate_run_id(get_current_context()['params']['project_run_id'])
+
+
+with DAG(
+    dag_id='ecommerce_connection_check',
+    description='Read-only check of Docker networking, project source tables and warehouse reconciliation.',
+    start_date=datetime(2026,10,1,tzinfo=timezone.utc),
+    schedule=None,
+    catchup=False,
+    max_active_runs=1,
+    max_active_tasks=1,
+    default_args=dict(owner='ecommerce-project',retries=2,retry_delay=timedelta(seconds=30),execution_timeout=timedelta(minutes=5)),
+    params={'project_run_id':Param('store_v1',type='string',pattern=r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')},
+    tags=['ecommerce','setup','read-only'],
+) as dag:
+    @task(task_id='check_connection')
+    def connection():
+        from orchestration.diagnostics import check_connection
+        return check_connection(project_run())
+
+    @task(task_id='read_source_counts')
+    def source_counts(connection_info):
+        from orchestration.diagnostics import read_store
+        return read_store(connection_info['run_id'])
+
+    @task(task_id='read_warehouse_counts')
+    def warehouse_counts(source):
+        from orchestration.diagnostics import read_warehouse
+        return read_warehouse(source)
+
+    @task(task_id='verify_counts_and_revenue')
+    def verify(snapshot):
+        from orchestration.diagnostics import verify_snapshots
+        return verify_snapshots(snapshot)
+
+    verify(warehouse_counts(source_counts(connection())))
+
+
+======================================================================
+FILE: airflow/dags/ecommerce_incremental_pipeline.py
+======================================================================
+"""Full manual pipeline for fictional incremental orders and an existing scraped catalog."""
+from datetime import datetime,timedelta,timezone
+from airflow.sdk import DAG,Param,task,get_current_context
+
+with DAG(
+    dag_id='ecommerce_incremental_pipeline',
+    description='Prepare/extract CSV-JSON batch, validate, Pandas transform, append/build, and reconcile.',
+    start_date=datetime(2026,10,1,tzinfo=timezone.utc),schedule=None,catchup=False,
+    max_active_runs=1,max_active_tasks=1,
+    default_args=dict(owner='ecommerce-project',retries=2,retry_delay=timedelta(seconds=30),execution_timeout=timedelta(minutes=30)),
+    params={
+        'project_run_id':Param('store_v1',type='string',pattern=r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'),
+        'batch_id':Param('inc_002',type='string',pattern=r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'),
+    },tags=['ecommerce','incremental','pipeline','synthetic-transactions'],
+) as dag:
+    @task(task_id='extract')
+    def extract_task():
+        from orchestration.incremental_pipeline import extract
+        p=get_current_context()['params']
+        return extract(p['project_run_id'],p['batch_id'])
+
+    @task(task_id='validate')
+    def validate_task(batch):
+        from orchestration.incremental_pipeline import validate
+        return validate(batch)
+
+    @task(task_id='transform')
+    def transform_task(batch):
+        from orchestration.incremental_pipeline import transform
+        return transform(batch)
+
+    @task(task_id='load')
+    def load_task(batch):
+        from orchestration.incremental_pipeline import load
+        return load(batch)
+
+    @task(task_id='quality_check')
+    def quality_task(batch):
+        from orchestration.incremental_pipeline import quality_check
+        return quality_check(batch)
+
+    quality_task(load_task(transform_task(validate_task(extract_task()))))
+
+
+======================================================================
+FILE: airflow/dags/ecommerce_kafka_pipeline.py
+======================================================================
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import subprocess
+import sys
+import hashlib
+
+from airflow.sdk import DAG, Param, task, get_current_context
+
+ROOT = Path("/opt/project")
+
+with DAG(
+    dag_id="ecommerce_kafka_pipeline",
+    start_date=datetime(2026, 10, 1, tzinfo=timezone.utc),
+    schedule=None,
+    catchup=False,
+    max_active_runs=1,
+    default_args={
+        "retries": 2,
+        "retry_delay": timedelta(seconds=30),
+        "execution_timeout": timedelta(minutes=10),
+    },
+    params={
+        "project_run_id": Param(
+            "store_v1",
+            type="string",
+            pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+        ),
+        "batch_id": Param(
+            "kafka_airflow_001",
+            type="string",
+            pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+        ),
+    },
+    tags=["ecommerce", "kafka", "synthetic-transactions"],
+) as dag:
+
+    @task
+    def prepare_batch():
+        params = get_current_context()["params"]
+        run_id = params["project_run_id"]
+        batch_id = params["batch_id"]
+        seed = int(
+    hashlib.sha256(
+        f"{run_id}:{batch_id}".encode("utf-8")
+    ).hexdigest()[:8],
+    16,
+)
+        folder = (
+            ROOT / "data/raw/incremental_runs"
+            / run_id / batch_id
+        )
+
+        if not folder.exists():
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "src/generate/generate_incremental_batch.py"),
+                    "--run-id", run_id,
+                    "--batch-id", batch_id,
+                    "--customers", "100",
+                    "--orders", "400",
+                    "--items", "1000",
+                    "--seed", str(seed),
+                ],
+                cwd=ROOT,
+                check=True,
+            )
+
+        return {"run_id": run_id, "batch_id": batch_id}
+
+    @task
+    def publish_to_kafka(batch):
+        subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "src/orchestration/kafka_stream.py"),
+                "--broker", "kafka:29092",
+                "publish",
+                "--run-id", batch["run_id"],
+                "--batch-id", batch["batch_id"],
+            ],
+            cwd=ROOT,
+            check=True,
+        )
+
+    publish_to_kafka(prepare_batch())
+
+======================================================================
+FILE: airflow/dags/ecommerce_recovery_check.py
+======================================================================
+"""Demonstrate one intentional transient failure and an Airflow retry without loading data."""
+from datetime import datetime,timedelta,timezone
+from airflow.sdk import DAG,Param,task,get_current_context
+
+with DAG(
+    dag_id='ecommerce_recovery_check',
+    description='Read-only snapshot, intentional first-attempt failure, automatic retry, unchanged-state check.',
+    start_date=datetime(2026,10,1,tzinfo=timezone.utc),schedule=None,catchup=False,max_active_runs=1,max_active_tasks=1,
+    default_args=dict(owner='ecommerce-project',retries=1,retry_delay=timedelta(seconds=30),execution_timeout=timedelta(minutes=5)),
+    params={'project_run_id':Param('store_v1',type='string',pattern=r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')},
+    tags=['ecommerce','test','retry','read-only'],
+) as dag:
+    @task(task_id='snapshot_before')
+    def before_task():
+        from orchestration.recovery_check import capture_snapshot
+        return capture_snapshot(get_current_context()['params']['project_run_id'])
+
+    @task(task_id='fail_once_then_retry')
+    def retry_task(before):
+        from orchestration.recovery_check import transient_attempt
+        return transient_attempt(before,get_current_context()['ti'].try_number)
+
+    @task(task_id='verify_recovery')
+    def verify_task(retry_result):
+        from orchestration.recovery_check import confirm_recovery
+        return confirm_recovery(retry_result)
+
+    verify_task(retry_task(before_task()))
+
+
+======================================================================
+FILE: sql/001_products.sql
+======================================================================
+CREATE SCHEMA IF NOT EXISTS staging;
+
+CREATE TABLE IF NOT EXISTS staging.products (
+    asin VARCHAR(10) PRIMARY KEY,
+    product_name TEXT NOT NULL,
+    price_raw TEXT,
+    price NUMERIC(14, 2),
+    currency VARCHAR(3),
+    price_status TEXT NOT NULL,
+    rating NUMERIC(2, 1),
+    ratings_count BIGINT,
+    product_url TEXT NOT NULL,
+    source_file TEXT NOT NULL,
+    parsed_at_utc TIMESTAMPTZ NOT NULL,
+    loaded_at_utc TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CHECK (asin ~ '^[A-Z0-9]{10}$'),
+    CHECK (LENGTH(TRIM(product_name)) > 0),
+    CHECK (rating BETWEEN 1 AND 5),
+    CHECK (ratings_count >= 0),
+    CHECK (
+        (
+            price_status = 'valid'
+            AND price IS NOT NULL
+            AND price > 0
+            AND currency IS NOT NULL
+            AND currency ~ '^[A-Z]{3}$'
+        )
+        OR
+        (
+            price_status = 'missing'
+            AND price IS NULL
+            AND currency IS NULL
+        )
+    )
+);
+-- Also migrate existing sample tables without replacing their data.
+ALTER TABLE staging.products ALTER COLUMN rating DROP NOT NULL, ALTER COLUMN ratings_count DROP NOT NULL;
+
+
+======================================================================
+FILE: sql/003_synthetic_store.sql
+======================================================================
+CREATE SCHEMA IF NOT EXISTS store;
+
+CREATE TABLE IF NOT EXISTS store.ingestion_runs (
+ run_id text PRIMARY KEY,
+ manifest_sha256 char(64) NOT NULL,
+ manifest jsonb NOT NULL,
+ loaded_at_utc timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS store.products (
+ run_id text NOT NULL REFERENCES store.ingestion_runs(run_id),
+ asin varchar(10) NOT NULL,
+ product_name text NOT NULL,
+ category text NOT NULL,
+ source_price numeric(14,2),
+ source_currency varchar(3),
+ source_rating numeric(2,1),
+ source_ratings_count bigint,
+ anchor_price numeric(14,2) NOT NULL CHECK (anchor_price > 0),
+ anchor_currency varchar(3) NOT NULL CHECK (anchor_currency = 'EGP'),
+ anchor_method text NOT NULL CHECK (anchor_method IN ('observed_snapshot_anchor','category_median_anchor','explicit_project_fallback')),
+ is_synthetic_anchor boolean NOT NULL CHECK (is_synthetic_anchor),
+ source_record jsonb NOT NULL,
+ PRIMARY KEY (run_id, asin),
+ CHECK ((source_price IS NULL AND source_currency IS NULL) OR (source_price IS NOT NULL AND source_price > 0 AND source_currency = 'EGP')),
+ CHECK (source_rating IS NULL OR source_rating BETWEEN 0 AND 5),
+ CHECK (source_ratings_count IS NULL OR source_ratings_count >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS store.customers (
+ run_id text NOT NULL REFERENCES store.ingestion_runs(run_id),
+ customer_id text NOT NULL,
+ customer_name text NOT NULL,
+ email text NOT NULL,
+ city text NOT NULL,
+ country char(2) NOT NULL CHECK (country='EG'),
+ registered_at_utc timestamptz NOT NULL,
+ is_synthetic boolean NOT NULL CHECK (is_synthetic),
+ PRIMARY KEY (run_id, customer_id),
+ UNIQUE (run_id, email)
+);
+
+CREATE TABLE IF NOT EXISTS store.orders (
+ run_id text NOT NULL REFERENCES store.ingestion_runs(run_id),
+ order_id text NOT NULL,
+ customer_id text NOT NULL,
+ ordered_at_utc timestamptz NOT NULL,
+ order_status text NOT NULL CHECK (order_status IN ('completed','cancelled','payment_failed')),
+ currency char(3) NOT NULL CHECK (currency='EGP'),
+ items_count smallint NOT NULL CHECK (items_count BETWEEN 1 AND 5),
+ subtotal numeric(16,2) NOT NULL CHECK (subtotal > 0),
+ discount_amount numeric(16,2) NOT NULL CHECK (discount_amount >= 0),
+ net_items_amount numeric(16,2) NOT NULL CHECK (net_items_amount > 0),
+ shipping_amount numeric(16,2) NOT NULL CHECK (shipping_amount >= 0),
+ order_total numeric(16,2) NOT NULL CHECK (order_total > 0),
+ is_synthetic boolean NOT NULL CHECK (is_synthetic),
+ PRIMARY KEY (run_id, order_id),
+ FOREIGN KEY (run_id, customer_id) REFERENCES store.customers(run_id, customer_id),
+ CHECK (net_items_amount = subtotal-discount_amount),
+ CHECK (order_total = net_items_amount+shipping_amount)
+);
+
+CREATE TABLE IF NOT EXISTS store.order_items (
+ run_id text NOT NULL,
+ order_id text NOT NULL,
+ line_number smallint NOT NULL CHECK (line_number BETWEEN 1 AND 5),
+ asin varchar(10) NOT NULL,
+ quantity smallint NOT NULL CHECK (quantity BETWEEN 1 AND 4),
+ unit_price numeric(14,2) NOT NULL CHECK (unit_price > 0),
+ discount_percent smallint NOT NULL CHECK (discount_percent IN (0,5,10,15)),
+ gross_amount numeric(16,2) NOT NULL CHECK (gross_amount > 0),
+ discount_amount numeric(16,2) NOT NULL CHECK (discount_amount >= 0),
+ net_amount numeric(16,2) NOT NULL CHECK (net_amount > 0),
+ currency char(3) NOT NULL CHECK (currency='EGP'),
+ price_method text NOT NULL,
+ is_synthetic boolean NOT NULL CHECK (is_synthetic),
+ PRIMARY KEY (run_id, order_id, line_number),
+ UNIQUE (run_id, order_id, asin),
+ FOREIGN KEY (run_id, order_id) REFERENCES store.orders(run_id, order_id),
+ FOREIGN KEY (run_id, asin) REFERENCES store.products(run_id, asin),
+ CHECK (gross_amount=unit_price*quantity),
+ CHECK (discount_amount=round(gross_amount*discount_percent/100,2)),
+ CHECK (net_amount=gross_amount-discount_amount)
+);
+
+CREATE TABLE IF NOT EXISTS store.payments (
+ run_id text NOT NULL,
+ payment_id text NOT NULL,
+ order_id text NOT NULL,
+ currency char(3) NOT NULL CHECK (currency='EGP'),
+ payment_method text NOT NULL CHECK (payment_method IN ('card','mobile_wallet','bank_transfer')),
+ payment_status text NOT NULL CHECK (payment_status IN ('paid','cancelled','failed')),
+ amount_due numeric(16,2) NOT NULL CHECK (amount_due > 0),
+ amount_paid numeric(16,2) NOT NULL CHECK (amount_paid >= 0),
+ attempted_at_utc timestamptz NOT NULL,
+ paid_at_utc timestamptz,
+ is_synthetic boolean NOT NULL CHECK (is_synthetic),
+ PRIMARY KEY (run_id, payment_id),
+ UNIQUE (run_id, order_id),
+ FOREIGN KEY (run_id, order_id) REFERENCES store.orders(run_id, order_id),
+ CHECK ((payment_status='paid' AND amount_paid=amount_due AND paid_at_utc IS NOT NULL AND paid_at_utc>=attempted_at_utc)
+     OR (payment_status IN ('cancelled','failed') AND amount_paid=0 AND paid_at_utc IS NULL))
+);
+
+CREATE INDEX IF NOT EXISTS store_orders_customer_idx ON store.orders(run_id, customer_id);
+CREATE INDEX IF NOT EXISTS store_orders_date_idx ON store.orders(run_id, ordered_at_utc);
+CREATE INDEX IF NOT EXISTS store_items_product_idx ON store.order_items(run_id, asin);
+
+
+======================================================================
+FILE: sql/004_verify_store.sql
+======================================================================
+-- Run in psql after loading store_v1. These are read-only queries.
+SELECT 'products' AS table_name,count(*) AS rows FROM store.products WHERE run_id='store_v1'
+UNION ALL SELECT 'customers',count(*) FROM store.customers WHERE run_id='store_v1'
+UNION ALL SELECT 'orders',count(*) FROM store.orders WHERE run_id='store_v1'
+UNION ALL SELECT 'order_items',count(*) FROM store.order_items WHERE run_id='store_v1'
+UNION ALL SELECT 'payments',count(*) FROM store.payments WHERE run_id='store_v1';
+
+SELECT order_status,count(*) AS orders,
+       sum(net_items_amount) AS net_items_amount,
+       sum(shipping_amount) AS shipping_amount,
+       sum(order_total) AS attempted_order_value,
+       sum(CASE WHEN order_status='completed' THEN net_items_amount ELSE 0 END) AS realized_simulated_item_revenue
+FROM store.orders WHERE run_id='store_v1'
+GROUP BY order_status ORDER BY order_status;
+
+SELECT run_id,loaded_at_utc,manifest_sha256 FROM store.ingestion_runs ORDER BY loaded_at_utc;
+
+
+======================================================================
+FILE: sql/005_warehouse_schema.sql
+======================================================================
+CREATE SCHEMA IF NOT EXISTS warehouse;
+
+CREATE TABLE IF NOT EXISTS warehouse.build_runs (
+ run_id text PRIMARY KEY REFERENCES store.ingestion_runs(run_id),
+ source_manifest_sha256 char(64) NOT NULL,
+ model_version text NOT NULL,
+ checked_at_utc timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS warehouse.dim_date (
+ date_key integer PRIMARY KEY,
+ full_date date NOT NULL UNIQUE,
+ calendar_year smallint NOT NULL,
+ calendar_quarter smallint NOT NULL CHECK (calendar_quarter BETWEEN 1 AND 4),
+ month_number smallint NOT NULL CHECK (month_number BETWEEN 1 AND 12),
+ month_name text NOT NULL,
+ day_of_month smallint NOT NULL CHECK (day_of_month BETWEEN 1 AND 31),
+ iso_day_of_week smallint NOT NULL CHECK (iso_day_of_week BETWEEN 1 AND 7),
+ day_name text NOT NULL,
+ iso_week smallint NOT NULL CHECK (iso_week BETWEEN 1 AND 53),
+ iso_year smallint NOT NULL,
+ CHECK (date_key=extract(year FROM full_date)::integer*10000+extract(month FROM full_date)::integer*100+extract(day FROM full_date)::integer)
+);
+
+CREATE TABLE IF NOT EXISTS warehouse.dim_product (
+ product_key bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+ run_id text NOT NULL REFERENCES store.ingestion_runs(run_id),
+ asin varchar(10) NOT NULL,
+ product_name text NOT NULL,
+ category text NOT NULL,
+ observed_price numeric(14,2),
+ observed_currency varchar(3),
+ observed_rating numeric(2,1),
+ observed_ratings_count bigint,
+ simulation_anchor_price numeric(14,2) NOT NULL,
+ simulation_anchor_method text NOT NULL,
+ UNIQUE (run_id,asin),
+ UNIQUE (run_id,product_key),
+ FOREIGN KEY (run_id,asin) REFERENCES store.products(run_id,asin)
+);
+
+CREATE TABLE IF NOT EXISTS warehouse.dim_location (
+ location_key bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+ city text NOT NULL,
+ country char(2) NOT NULL,
+ UNIQUE (country,city)
+);
+
+CREATE TABLE IF NOT EXISTS warehouse.dim_customer (
+ customer_key bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+ run_id text NOT NULL REFERENCES store.ingestion_runs(run_id),
+ customer_id text NOT NULL,
+ customer_name text NOT NULL,
+ email text NOT NULL,
+ city text NOT NULL,
+ country char(2) NOT NULL,
+ location_key bigint REFERENCES warehouse.dim_location(location_key),
+ registered_at_utc timestamptz NOT NULL,
+ is_synthetic boolean NOT NULL CHECK (is_synthetic),
+ UNIQUE (run_id,customer_id),
+ UNIQUE (run_id,customer_key),
+ FOREIGN KEY (run_id,customer_id) REFERENCES store.customers(run_id,customer_id)
+);
+
+CREATE TABLE IF NOT EXISTS warehouse.fact_sales (
+ run_id text NOT NULL,
+ order_id text NOT NULL,
+ line_number smallint NOT NULL,
+ product_key bigint NOT NULL,
+ customer_key bigint NOT NULL,
+ date_key integer NOT NULL REFERENCES warehouse.dim_date(date_key),
+ ordered_at_utc timestamptz NOT NULL,
+ order_status text NOT NULL CHECK (order_status IN ('completed','cancelled','payment_failed')),
+ payment_status text NOT NULL CHECK (payment_status IN ('paid','cancelled','failed')),
+ quantity smallint NOT NULL CHECK (quantity BETWEEN 1 AND 4),
+ realized_quantity smallint NOT NULL CHECK (realized_quantity >= 0),
+ unit_price numeric(14,2) NOT NULL CHECK (unit_price > 0),
+ discount_percent smallint NOT NULL CHECK (discount_percent IN (0,5,10,15)),
+ gross_amount numeric(16,2) NOT NULL,
+ discount_amount numeric(16,2) NOT NULL,
+ net_amount numeric(16,2) NOT NULL,
+ realized_net_amount numeric(16,2) NOT NULL CHECK (realized_net_amount >= 0),
+ currency char(3) NOT NULL CHECK (currency='EGP'),
+ price_method text NOT NULL,
+ is_synthetic boolean NOT NULL CHECK (is_synthetic),
+ PRIMARY KEY (run_id,order_id,line_number),
+ FOREIGN KEY (run_id,order_id,line_number) REFERENCES store.order_items(run_id,order_id,line_number),
+ FOREIGN KEY (run_id,product_key) REFERENCES warehouse.dim_product(run_id,product_key),
+ FOREIGN KEY (run_id,customer_key) REFERENCES warehouse.dim_customer(run_id,customer_key),
+ CHECK (gross_amount=unit_price*quantity),
+ CHECK (discount_amount=round(gross_amount*discount_percent/100,2)),
+ CHECK (net_amount=gross_amount-discount_amount),
+ CHECK ((order_status='completed' AND payment_status='paid' AND realized_quantity=quantity AND realized_net_amount=net_amount)
+     OR (order_status='cancelled' AND payment_status='cancelled' AND realized_quantity=0 AND realized_net_amount=0)
+     OR (order_status='payment_failed' AND payment_status='failed' AND realized_quantity=0 AND realized_net_amount=0))
+);
+
+CREATE INDEX IF NOT EXISTS warehouse_sales_date_idx ON warehouse.fact_sales(run_id,date_key);
+CREATE INDEX IF NOT EXISTS warehouse_sales_product_idx ON warehouse.fact_sales(run_id,product_key);
+CREATE INDEX IF NOT EXISTS warehouse_sales_customer_idx ON warehouse.fact_sales(run_id,customer_key);
+
+CREATE OR REPLACE VIEW warehouse.v_sales_detail AS
+SELECT f.*,p.asin,p.product_name,p.category,c.customer_id,c.city,c.country,
+       d.full_date,d.calendar_year,d.month_number,d.month_name
+FROM warehouse.fact_sales f
+JOIN warehouse.dim_product p ON p.run_id=f.run_id AND p.product_key=f.product_key
+JOIN warehouse.dim_customer c ON c.run_id=f.run_id AND c.customer_key=f.customer_key
+JOIN warehouse.dim_date d ON d.date_key=f.date_key;
+
+CREATE OR REPLACE VIEW warehouse.v_monthly_category_sales AS
+SELECT f.run_id,f.currency,d.calendar_year,d.month_number,p.category,
+       count(*) AS attempted_order_lines,
+       count(*) FILTER (WHERE f.order_status='completed') AS completed_order_lines,
+       count(DISTINCT f.order_id) FILTER (WHERE f.order_status='completed') AS completed_orders_in_category,
+       sum(f.realized_quantity) AS realized_units,
+       sum(f.realized_net_amount) AS realized_item_revenue
+FROM warehouse.fact_sales f
+JOIN warehouse.dim_product p ON p.run_id=f.run_id AND p.product_key=f.product_key
+JOIN warehouse.dim_date d ON d.date_key=f.date_key
+GROUP BY f.run_id,f.currency,d.calendar_year,d.month_number,p.category;
+
+ALTER TABLE warehouse.dim_customer ADD COLUMN IF NOT EXISTS location_key bigint REFERENCES warehouse.dim_location(location_key);
+
+
+======================================================================
+FILE: sql/006_build_warehouse.sql
+======================================================================
+-- The Python entry point creates _warehouse_context with one run_id.
+INSERT INTO warehouse.dim_date
+ (date_key,full_date,calendar_year,calendar_quarter,month_number,month_name,
+  day_of_month,iso_day_of_week,day_name,iso_week,iso_year)
+SELECT extract(year FROM d)::integer*10000+extract(month FROM d)::integer*100+extract(day FROM d)::integer,
+       d::date,extract(year FROM d)::smallint,extract(quarter FROM d)::smallint,extract(month FROM d)::smallint,
+       (ARRAY['January','February','March','April','May','June','July','August','September','October','November','December'])[extract(month FROM d)::integer],
+       extract(day FROM d)::smallint,extract(isodow FROM d)::smallint,
+       (ARRAY['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'])[extract(isodow FROM d)::integer],
+       extract(week FROM d)::smallint,extract(isoyear FROM d)::smallint
+FROM generate_series(
+ (SELECT min((ordered_at_utc AT TIME ZONE 'UTC')::date)::timestamp FROM store.orders WHERE run_id=(SELECT run_id FROM _warehouse_context)),
+ (SELECT max((ordered_at_utc AT TIME ZONE 'UTC')::date)::timestamp FROM store.orders WHERE run_id=(SELECT run_id FROM _warehouse_context)),
+ interval '1 day') AS days(d)
+WHERE NOT EXISTS (SELECT 1 FROM warehouse.dim_date x WHERE x.full_date=d::date)
+ON CONFLICT (full_date) DO NOTHING;
+
+INSERT INTO warehouse.dim_product
+ (run_id,asin,product_name,category,observed_price,observed_currency,observed_rating,observed_ratings_count,
+  simulation_anchor_price,simulation_anchor_method)
+SELECT p.run_id,p.asin,p.product_name,p.category,p.source_price,p.source_currency,p.source_rating,p.source_ratings_count,
+       p.anchor_price,p.anchor_method
+FROM store.products p
+WHERE p.run_id=(SELECT run_id FROM _warehouse_context)
+AND NOT EXISTS (SELECT 1 FROM warehouse.dim_product d WHERE d.run_id=p.run_id AND d.asin=p.asin)
+ON CONFLICT (run_id,asin) DO NOTHING;
+
+INSERT INTO warehouse.dim_location (city,country)
+SELECT DISTINCT city,country FROM store.customers
+WHERE run_id=(SELECT run_id FROM _warehouse_context)
+ORDER BY country,city
+ON CONFLICT (country,city) DO NOTHING;
+
+INSERT INTO warehouse.dim_customer
+ (run_id,customer_id,customer_name,email,city,country,registered_at_utc,is_synthetic,location_key)
+SELECT c.run_id,c.customer_id,c.customer_name,c.email,c.city,c.country,c.registered_at_utc,c.is_synthetic,l.location_key
+FROM store.customers c
+JOIN warehouse.dim_location l ON l.city=c.city AND l.country=c.country
+WHERE c.run_id=(SELECT run_id FROM _warehouse_context)
+AND NOT EXISTS (SELECT 1 FROM warehouse.dim_customer d WHERE d.run_id=c.run_id AND d.customer_id=c.customer_id)
+ON CONFLICT (run_id,customer_id) DO NOTHING;
+
+INSERT INTO warehouse.fact_sales
+ (run_id,order_id,line_number,product_key,customer_key,date_key,ordered_at_utc,order_status,payment_status,
+  quantity,realized_quantity,unit_price,discount_percent,gross_amount,discount_amount,net_amount,
+  realized_net_amount,currency,price_method,is_synthetic)
+SELECT i.run_id,i.order_id,i.line_number,p.product_key,c.customer_key,
+       extract(year FROM o.ordered_at_utc AT TIME ZONE 'UTC')::integer*10000+
+       extract(month FROM o.ordered_at_utc AT TIME ZONE 'UTC')::integer*100+
+       extract(day FROM o.ordered_at_utc AT TIME ZONE 'UTC')::integer,
+       o.ordered_at_utc,o.order_status,pay.payment_status,i.quantity,
+       CASE WHEN o.order_status='completed' THEN i.quantity ELSE 0 END,
+       i.unit_price,i.discount_percent,i.gross_amount,i.discount_amount,i.net_amount,
+       CASE WHEN o.order_status='completed' THEN i.net_amount ELSE 0 END,
+       i.currency,i.price_method,i.is_synthetic
+FROM store.order_items i
+JOIN store.orders o ON o.run_id=i.run_id AND o.order_id=i.order_id
+JOIN store.payments pay ON pay.run_id=o.run_id AND pay.order_id=o.order_id
+JOIN warehouse.dim_product p ON p.run_id=i.run_id AND p.asin=i.asin
+JOIN warehouse.dim_customer c ON c.run_id=o.run_id AND c.customer_id=o.customer_id
+WHERE i.run_id=(SELECT run_id FROM _warehouse_context)
+AND NOT EXISTS (SELECT 1 FROM warehouse.fact_sales f WHERE f.run_id=i.run_id AND f.order_id=i.order_id AND f.line_number=i.line_number)
+ON CONFLICT (run_id,order_id,line_number) DO NOTHING;
+
+
+======================================================================
+FILE: sql/007_warehouse_quality.sql
+======================================================================
+-- Exactly one result row. All comparisons are NULL-safe.
+SELECT
+ (SELECT count(*) FROM warehouse.dim_product p
+  JOIN store.products s ON s.run_id=p.run_id AND s.asin=p.asin
+  WHERE p.run_id=(SELECT run_id FROM _warehouse_context)
+  AND ROW(p.product_name,p.category,p.observed_price,p.observed_currency,p.observed_rating,p.observed_ratings_count,
+          p.simulation_anchor_price,p.simulation_anchor_method)
+      IS DISTINCT FROM ROW(s.product_name,s.category,s.source_price,s.source_currency,s.source_rating,s.source_ratings_count,
+                           s.anchor_price,s.anchor_method)) AS invalid_products,
+ (SELECT count(*) FROM warehouse.dim_customer c
+  JOIN store.customers s ON s.run_id=c.run_id AND s.customer_id=c.customer_id
+  WHERE c.run_id=(SELECT run_id FROM _warehouse_context)
+  AND ROW(c.customer_name,c.email,c.city,c.country,c.registered_at_utc,c.is_synthetic)
+      IS DISTINCT FROM ROW(s.customer_name,s.email,s.city,s.country,s.registered_at_utc,s.is_synthetic)) AS invalid_customers,
+ (SELECT count(*) FROM warehouse.fact_sales f
+  JOIN warehouse.dim_product p ON p.run_id=f.run_id AND p.product_key=f.product_key
+  JOIN warehouse.dim_customer c ON c.run_id=f.run_id AND c.customer_key=f.customer_key
+  JOIN warehouse.dim_date d ON d.date_key=f.date_key
+  JOIN store.order_items i ON i.run_id=f.run_id AND i.order_id=f.order_id AND i.line_number=f.line_number
+  JOIN store.orders o ON o.run_id=i.run_id AND o.order_id=i.order_id
+  JOIN store.payments pay ON pay.run_id=o.run_id AND pay.order_id=o.order_id
+  WHERE f.run_id=(SELECT run_id FROM _warehouse_context)
+  AND ROW(p.asin,c.customer_id,d.full_date,f.ordered_at_utc,f.order_status,f.payment_status,
+          f.quantity,f.realized_quantity,f.unit_price,f.discount_percent,f.gross_amount,f.discount_amount,
+          f.net_amount,f.realized_net_amount,f.currency,f.price_method,f.is_synthetic)
+      IS DISTINCT FROM ROW(i.asin,o.customer_id,(o.ordered_at_utc AT TIME ZONE 'UTC')::date,o.ordered_at_utc,o.order_status,pay.payment_status,
+                           i.quantity,CASE WHEN o.order_status='completed' THEN i.quantity ELSE 0 END,
+                           i.unit_price,i.discount_percent,i.gross_amount,i.discount_amount,i.net_amount,
+                           CASE WHEN o.order_status='completed' THEN i.net_amount ELSE 0 END,i.currency,i.price_method,i.is_synthetic)) AS invalid_sales,
+ (SELECT count(*) FROM warehouse.dim_date d WHERE
+     ROW(d.calendar_year,d.calendar_quarter,d.month_number,d.day_of_month,d.iso_day_of_week,d.iso_week,d.iso_year)
+     IS DISTINCT FROM ROW(extract(year FROM d.full_date)::smallint,extract(quarter FROM d.full_date)::smallint,
+                           extract(month FROM d.full_date)::smallint,extract(day FROM d.full_date)::smallint,
+                           extract(isodow FROM d.full_date)::smallint,extract(week FROM d.full_date)::smallint,
+                           extract(isoyear FROM d.full_date)::smallint)) AS invalid_dates;
+
+
+======================================================================
+FILE: sql/008_warehouse_review.sql
+======================================================================
+-- Read-only checks; edit run_id when inspecting another isolated run.
+SELECT 'DimProduct' AS entity,count(*) AS rows FROM warehouse.dim_product WHERE run_id='store_v1'
+UNION ALL SELECT 'DimCustomer',count(*) FROM warehouse.dim_customer WHERE run_id='store_v1'
+UNION ALL SELECT 'FactSales',count(*) FROM warehouse.fact_sales WHERE run_id='store_v1';
+
+SELECT order_status,count(*) AS lines,count(DISTINCT order_id) AS orders,
+       sum(quantity) AS attempted_units,sum(realized_quantity) AS realized_units,
+       sum(net_amount) AS attempted_net_value,sum(realized_net_amount) AS realized_item_revenue
+FROM warehouse.fact_sales WHERE run_id='store_v1'
+GROUP BY order_status ORDER BY order_status;
+
+SELECT calendar_year,month_number,sum(realized_item_revenue) AS realized_item_revenue
+FROM warehouse.v_monthly_category_sales WHERE run_id='store_v1'
+GROUP BY calendar_year,month_number ORDER BY calendar_year,month_number;
+
+SELECT category,sum(realized_item_revenue) AS realized_item_revenue
+FROM warehouse.v_monthly_category_sales WHERE run_id='store_v1'
+GROUP BY category ORDER BY realized_item_revenue DESC;
+
+
+======================================================================
+FILE: sql/009_incremental_batches.sql
+======================================================================
+CREATE TABLE IF NOT EXISTS store.incremental_batches (
+ run_id text NOT NULL REFERENCES store.ingestion_runs(run_id),
+ batch_id text NOT NULL,
+ manifest_sha256 char(64) NOT NULL,
+ parent_manifest_sha256 char(64) NOT NULL,
+ manifest jsonb NOT NULL,
+ counts_before jsonb NOT NULL,
+ counts_after jsonb NOT NULL,
+ watermark_before timestamptz NOT NULL,
+ watermark_after timestamptz NOT NULL,
+ loaded_at_utc timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY (run_id,batch_id),
+ CHECK (watermark_after>watermark_before)
+);
+
+CREATE TABLE IF NOT EXISTS store.pipeline_state (
+ run_id text PRIMARY KEY REFERENCES store.ingestion_runs(run_id),
+ last_ordered_at_utc timestamptz NOT NULL,
+ id_maxima jsonb NOT NULL,
+ cumulative_counts jsonb NOT NULL,
+ updated_at_utc timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+
+======================================================================
+FILE: sql/010_review_incremental.sql
+======================================================================
+-- Read-only audit of the incremental run.
+SELECT run_id,batch_id,counts_before,counts_after,watermark_before,watermark_after,loaded_at_utc
+FROM store.incremental_batches WHERE run_id='store_v1' ORDER BY loaded_at_utc;
+
+SELECT run_id,last_ordered_at_utc,id_maxima,cumulative_counts,updated_at_utc
+FROM store.pipeline_state WHERE run_id='store_v1';
+
+SELECT 'store.order_items' AS entity,count(*) AS rows FROM store.order_items WHERE run_id='store_v1'
+UNION ALL SELECT 'warehouse.fact_sales',count(*) FROM warehouse.fact_sales WHERE run_id='store_v1';
+
+
+======================================================================
+FILE: sql/011_location_reporting.sql
+======================================================================
+-- Additive, repeatable migration. Called inside the builder's transaction/lock.
+-- Internal provenance and original dimension keys are deliberately preserved.
+INSERT INTO warehouse.dim_location(city,country)
+SELECT DISTINCT city,country FROM warehouse.dim_customer
+ORDER BY country,city
+ON CONFLICT(country,city) DO NOTHING;
+
+UPDATE warehouse.dim_customer c SET location_key=l.location_key
+FROM warehouse.dim_location l
+WHERE l.city=c.city AND l.country=c.country
+AND c.location_key IS DISTINCT FROM l.location_key;
+
+ALTER TABLE warehouse.dim_customer ALTER COLUMN location_key SET NOT NULL;
+
+CREATE SCHEMA IF NOT EXISTS reporting;
+COMMENT ON SCHEMA reporting IS
+'Analytics for a simulated store. Product metadata is source-derived; transactions and catalog price anchors are simulated.';
+
+CREATE OR REPLACE VIEW reporting.dim_location AS
+SELECT location_key,city,country FROM warehouse.dim_location;
+
+CREATE OR REPLACE VIEW reporting.dim_customer AS
+SELECT customer_key,run_id,customer_id,customer_name,email,location_key,registered_at_utc
+FROM warehouse.dim_customer;
+
+CREATE OR REPLACE VIEW reporting.dim_product AS
+SELECT product_key,run_id,asin,product_name,category,
+ simulation_anchor_price AS catalog_price,'EGP'::varchar(3) AS currency,
+ observed_rating AS rating,observed_ratings_count AS ratings_count
+FROM warehouse.dim_product;
+COMMENT ON COLUMN reporting.dim_product.catalog_price IS
+'Frozen simulation catalog price anchor in EGP; transaction unit_price can differ.';
+COMMENT ON COLUMN reporting.dim_product.rating IS
+'Source product rating, nullable. Not generated customer review data.';
+
+CREATE OR REPLACE VIEW reporting.dim_date AS
+SELECT * FROM warehouse.dim_date;
+
+CREATE OR REPLACE VIEW reporting.fact_sales AS
+SELECT run_id,order_id,line_number,product_key,customer_key,date_key,
+ ordered_at_utc,order_status,payment_status,quantity,realized_quantity,
+ unit_price,discount_percent,gross_amount,discount_amount,net_amount,
+ realized_net_amount,currency FROM warehouse.fact_sales;
+
+
+======================================================================
+FILE: src/extract/collect_amazon_batch.py
+======================================================================
+"""Run from src/extract. Collect at most two search pages into a unique batch.
+The existing cleaner/loader are intentionally not invoked.
+"""
+from pathlib import Path
+from datetime import datetime, timezone
+from urllib.parse import urlencode
+import argparse
+import csv
+import json
+import re
+
+from bs4 import BeautifulSoup
+from playwright.sync_api import sync_playwright, TimeoutError as BrowserTimeout
+
+SELECTOR = '[data-component-type="s-search-result"][data-asin]'
+FIELDS = ['asin', 'product_name', 'price_raw', 'rating', 'ratings_count',
+          'product_url', 'source_file', 'parsed_at_utc', 'collected_at_utc',
+          'source_url', 'page_number', 'batch_id']
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def text_at(card, selector):
+    node = card.select_one(selector)
+    return node.get_text(' ', strip=True) if node else None
+
+
+def parse_products(html, metadata):
+    soup = BeautifulSoup(html, 'html.parser')
+    parsed_at = utc_now()
+    rows = []
+    seen = set()
+    for card in soup.select(SELECTOR):
+        asin = card.get('data-asin', '').strip().upper()
+        if not re.fullmatch(r'[A-Z0-9]{10}', asin) or asin in seen:
+            continue
+        name = text_at(card, 'h2')
+        if not name:
+            continue
+        seen.add(asin)
+        rating = re.search(r'(\d+(?:\.\d+)?) out of 5',
+                           text_at(card, '.a-icon-alt') or '')
+        count_node = card.select_one('a[aria-label$=" ratings"], a[aria-label$=" rating"]')
+        count = re.fullmatch(r'([\d,]+) ratings?',
+                             count_node.get('aria-label', '') if count_node else '')
+        rows.append({
+            'asin': asin, 'product_name': name,
+            'price_raw': text_at(card, '.a-price:not(.a-text-price) .a-offscreen'),
+            'rating': float(rating.group(1)) if rating else None,
+            'ratings_count': int(count.group(1).replace(',', '')) if count else None,
+            'product_url': f'https://www.amazon.com/dp/{asin}',
+            'parsed_at_utc': parsed_at, **metadata,
+        })
+    return rows
+
+
+def save_report(folder, report):
+    (folder / 'manifest.json').write_text(
+        json.dumps(report, indent=2, ensure_ascii=False), encoding='utf-8')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--query', default='computer mouse')
+    parser.add_argument('--pages', type=int, choices=[1, 2], default=2)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[2]
+    batch_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    folder = root / 'data/raw/amazon_batches' / batch_id
+    folder.mkdir(parents=True, exist_ok=False)
+    report = {'batch_id': batch_id, 'query': args.query,
+              'requested_pages': args.pages, 'status': 'running',
+              'started_at_utc': utc_now(), 'pages': []}
+    save_report(folder, report)
+    unique = {}
+    duplicates = 0
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(channel='chrome', headless=False)
+            try:
+                context = browser.new_context()
+                page = context.new_page()
+                home = page.goto('https://www.amazon.com/',
+                                 wait_until='domcontentloaded', timeout=45000)
+                report['homepage_status'] = home.status if home else None
+                # 202 is provisional, never proof of successful collection.
+                if home is None or home.status not in (200, 202):
+                    (folder / 'homepage_error.html').write_text(page.content(), encoding='utf-8')
+                    raise RuntimeError('Homepage failed; see saved HTML.')
+                if page.locator('input#captchacharacters, form[action*="validateCaptcha"]').count():
+                    (folder / 'homepage_error.html').write_text(page.content(), encoding='utf-8')
+                    raise RuntimeError('Homepage verification detected; stopping.')
+                page.wait_for_timeout(5000)
+                for number in range(1, args.pages + 1):
+                    if number > 1:
+                        page.wait_for_timeout(5000)
+                    url = 'https://www.amazon.com/s?' + urlencode({'k': args.query, 'page': number})
+                    response = page.goto(url, wait_until='domcontentloaded', timeout=45000)
+                    status = response.status if response else None
+                    if status == 200:
+                        try:
+                            page.locator(SELECTOR).first.wait_for(state='attached', timeout=15000)
+                        except BrowserTimeout:
+                            pass
+                    collected_at = utc_now()
+                    html = page.content()
+                    filename = f'page_{number:03d}.html'
+                    (folder / filename).write_text(html, encoding='utf-8')
+                    info = {'page_number': number, 'requested_url': url,
+                            'final_url': page.url, 'http_status': status,
+                            'page_title': page.title(), 'source_file': filename,
+                            'collected_at_utc': collected_at}
+                    report['pages'].append(info)
+                    if status != 200:
+                        raise RuntimeError(f'Page {number}: HTTP {status}; stopping.')
+                    if page.locator('input#captchacharacters, form[action*="validateCaptcha"]').count():
+                        raise RuntimeError(f'Page {number}: verification detected; stopping.')
+                    rows = parse_products(html, {
+                        'source_file': f'{batch_id}/{filename}',
+                        'collected_at_utc': collected_at, 'source_url': page.url,
+                        'page_number': number, 'batch_id': batch_id})
+                    info['products_found'] = len(rows)
+                    save_report(folder, report)
+                    if not rows:
+                        raise RuntimeError(f'Page {number}: no valid products; stopping.')
+                    for row in rows:
+                        if row['asin'] in unique:
+                            duplicates += 1
+                            continue  # First observation wins; HTML preserves later observations.
+                        unique[row['asin']] = row
+                    print(f'Page {number}: {len(rows)} products')
+            finally:
+                browser.close()
+        output_file = folder / 'products.csv'
+        with output_file.open('x', newline='', encoding='utf-8-sig') as handle:
+            writer = csv.DictWriter(handle, fieldnames=FIELDS)
+            writer.writeheader()
+            writer.writerows(unique.values())
+        report.update(status='complete', unique_products=len(unique),
+                      duplicates_skipped=duplicates,
+                      missing_prices=sum(not r['price_raw'] for r in unique.values()))
+        print(f'Unique products: {len(unique)}')
+        print(f'Duplicates skipped: {duplicates}')
+        print(f'Missing prices: {report["missing_prices"]}')
+        print(f'Batch CSV: {output_file}')
+    except Exception as error:
+        report.update(status='failed', error=f'{type(error).__name__}: {error}')
+        print(f'Batch failed: {error}')
+        print(f'Diagnostics: {folder}')
+        raise
+    finally:
+        report['finished_at_utc'] = utc_now()
+        save_report(folder, report)
+
+
+if __name__ == '__main__':
+    main()
+
+
+======================================================================
+FILE: src/extract/collect_amazon_catalog.py
+======================================================================
+"""Bounded, sequential catalog collection with page-level batch checkpoints.
+Place beside collect_amazon_batch.py in src/extract. Each completed page is
+compatible with the existing batch-aware cleaner and loader.
+"""
+import argparse
+import csv
+import json
+import re
+from pathlib import Path
+from urllib.parse import urlencode
+from datetime import datetime, timezone
+
+from bs4 import BeautifulSoup
+from playwright.sync_api import sync_playwright, TimeoutError as BrowserTimeout
+from collect_amazon_batch import FIELDS, SELECTOR, parse_products, utc_now
+
+ROOT = Path(__file__).resolve().parents[2]
+QUERIES = [
+    'computer mouse', 'wireless computer mouse', 'gaming mouse', 'ergonomic mouse',
+    'computer keyboard', 'mechanical keyboard', 'wireless keyboard', 'ergonomic keyboard',
+    'computer headset', 'usb headset microphone', 'gaming headset', 'wireless computer headset',
+    'computer webcam', '1080p webcam', '4k webcam', 'conference webcam',
+]
+
+
+def atomic_json(path, data):
+    temp = path.with_suffix('.tmp')
+    temp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding='utf-8')
+    temp.replace(path)
+
+
+def csv_asins(path):
+    with path.open(encoding='utf-8-sig', newline='') as handle:
+        reader = csv.DictReader(handle)
+        if 'asin' not in (reader.fieldnames or []):
+            raise ValueError(f'Missing asin column: {path}')
+        return {row['asin'] for row in reader if re.fullmatch(r'[A-Z0-9]{10}', row['asin'])}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--run-id', required=True)
+    parser.add_argument('--target', type=int, default=1200)
+    parser.add_argument('--pages-per-query', type=int, default=10)
+    parser.add_argument('--max-pages', type=int, default=20,
+                        help='Maximum search requests in this invocation, not total run')
+    args = parser.parse_args()
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', args.run_id):
+        parser.error('run-id must contain only letters, digits, underscores or hyphens')
+    if not (1 <= args.max_pages <= 160 and 1 <= args.pages_per_query <= 10 and 1 <= args.target <= 3000):
+        parser.error('Limits: max-pages 1..160; pages-per-query 1..10; target 1..3000')
+    run_dir = ROOT / 'data/raw/catalog_runs' / args.run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    state_path = run_dir / 'state.json'
+    if state_path.exists():
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+        if state['queries'] != QUERIES or state['pages_per_query'] != args.pages_per_query:
+            raise ValueError('Existing run plan differs; use a new run-id')
+    else:
+        baseline = ROOT / 'data/product_catalog_review.csv'
+        if not baseline.exists():
+            raise FileNotFoundError(f'Export the existing catalog first: {baseline}')
+        state = {'run_id': args.run_id, 'queries': QUERIES,
+                 'pages_per_query': args.pages_per_query,
+                 'baseline_asins': sorted(csv_asins(baseline)),
+                 'completed': {}, 'ended_queries': [], 'status': 'created'}
+        atomic_json(state_path, state)
+
+    known = set(state['baseline_asins'])
+    for batch_id in state['completed'].values():
+        folder = ROOT / 'data/raw/amazon_batches' / batch_id
+        manifest = json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))
+        if manifest['status'] != 'complete':
+            raise ValueError(f'Invalid completed checkpoint: {batch_id}')
+        known.update(csv_asins(folder / 'products.csv'))
+
+    # Recover a committed page if interruption happened just before state write.
+    pending = state.get('pending')
+    if pending:
+        folder = ROOT / 'data/raw/amazon_batches' / pending['batch_id']
+        mp = folder / 'manifest.json'
+        manifest = json.loads(mp.read_text(encoding='utf-8')) if mp.exists() else {}
+        if manifest.get('status') == 'complete' and (folder / 'products.csv').exists():
+            state['completed'][pending['key']] = pending['batch_id']
+            known.update(csv_asins(folder / 'products.csv'))
+            if manifest.get('end_of_query'):
+                state['ended_queries'].append(pending['query'])
+        state.pop('pending', None)
+        atomic_json(state_path, state)
+
+    print(f'Known unique products (baseline + this run): {len(known)}')
+    if len(known) >= args.target:
+        print('Target already reached. No requests sent.')
+        return
+    requests_made = 0
+    current_folder = None
+    current_manifest = None
+    state['status'] = 'running'
+    atomic_json(state_path, state)
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(channel='chrome', headless=False)
+            try:
+                page = browser.new_context().new_page()
+                home = page.goto('https://www.amazon.com/', wait_until='domcontentloaded', timeout=45000)
+                if not home or home.status not in (200, 202):
+                    raise RuntimeError('Homepage failed; stopping')
+                if page.locator('input#captchacharacters, form[action*="validateCaptcha"]').count():
+                    raise RuntimeError('Homepage verification detected; stopping')
+                for query in QUERIES:
+                    if query in state['ended_queries']:
+                        continue
+                    for number in range(1, args.pages_per_query + 1):
+                        key = f'{query}|{number}'
+                        if key in state['completed']:
+                            continue
+                        if requests_made >= args.max_pages or len(known) >= args.target:
+                            break
+                        page.wait_for_timeout(7000)
+                        batch_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+                        current_folder = ROOT / 'data/raw/amazon_batches' / batch_id
+                        current_folder.mkdir(parents=True, exist_ok=False)
+                        current_manifest = {'batch_id': batch_id, 'query': query,
+                            'status': 'running', 'started_at_utc': utc_now(), 'pages': [],
+                            'catalog_run_id': args.run_id}
+                        atomic_json(current_folder / 'manifest.json', current_manifest)
+                        state['pending'] = {'key': key, 'query': query, 'batch_id': batch_id}
+                        atomic_json(state_path, state)
+                        url = 'https://www.amazon.com/s?' + urlencode({'k': query, 'page': number})
+                        requests_made += 1
+                        response = page.goto(url, wait_until='domcontentloaded', timeout=45000)
+                        status = response.status if response else None
+                        if status == 200:
+                            try:
+                                page.locator(SELECTOR).first.wait_for(state='attached', timeout=15000)
+                            except BrowserTimeout:
+                                pass
+                        html = page.content()
+                        collected_at = utc_now()
+                        filename = f'page_{number:03d}.html'
+                        (current_folder / filename).write_text(html, encoding='utf-8')
+                        info = {'page_number': number, 'requested_url': url,
+                                'final_url': page.url, 'http_status': status,
+                                'page_title': page.title(), 'source_file': filename,
+                                'collected_at_utc': collected_at}
+                        current_manifest['pages'].append(info)
+                        if status != 200 or page.locator('input#captchacharacters, form[action*="validateCaptcha"]').count():
+                            raise RuntimeError(f'HTTP {status} or verification on {query}, page {number}')
+                        rows = parse_products(html, {'source_file': f'{batch_id}/{filename}',
+                            'collected_at_utc': collected_at, 'source_url': page.url,
+                            'page_number': number, 'batch_id': batch_id})
+                        if not rows:
+                            raise RuntimeError('No valid products; inspect HTML before resuming')
+                        with (current_folder / 'products.csv').open('x', encoding='utf-8-sig', newline='') as handle:
+                            writer = csv.DictWriter(handle, fieldnames=FIELDS)
+                            writer.writeheader()
+                            writer.writerows(rows)
+                        new_ids = {r['asin'] for r in rows} - known
+                        known.update(r['asin'] for r in rows)
+                        ended = not bool(BeautifulSoup(html, 'html.parser').select_one('a.s-pagination-next[href]'))
+                        info['products_found'] = len(rows)
+                        current_manifest.update(status='complete', finished_at_utc=utc_now(),
+                            unique_products=len(rows), missing_prices=sum(not r['price_raw'] for r in rows),
+                            end_of_query=ended)
+                        atomic_json(current_folder / 'manifest.json', current_manifest)
+                        state['completed'][key] = batch_id
+                        state.pop('pending', None)
+                        if ended:
+                            state['ended_queries'].append(query)
+                        atomic_json(state_path, state)
+                        print(f'{query} | page {number}: {len(rows)} rows, {len(new_ids)} new | total unique {len(known)} | batch {batch_id}')
+                        current_folder = None
+                        current_manifest = None
+                        if ended:
+                            break
+                    if requests_made >= args.max_pages or len(known) >= args.target:
+                        break
+            finally:
+                browser.close()
+        state['status'] = 'target_reached' if len(known) >= args.target else 'paused_or_plan_exhausted'
+    except (Exception, KeyboardInterrupt) as error:
+        # A completed manifest is authoritative; preserve pending for crash recovery.
+        if current_folder and current_manifest and current_manifest.get('status') != 'complete':
+            current_manifest.update(status='failed', error=str(error), finished_at_utc=utc_now())
+            atomic_json(current_folder / 'manifest.json', current_manifest)
+        state.update(status='stopped_on_error', error=f'{type(error).__name__}: {error}')
+        raise
+    finally:
+        state['unique_products'] = len(known)
+        state['updated_at_utc'] = utc_now()
+        atomic_json(state_path, state)
+        ids_path = run_dir / 'completed_batches.txt'
+        ids_path.write_text(''.join(b+'\n' for b in state['completed'].values()), encoding='utf-8')
+        print(f'Unique catalog products: {len(known)}')
+        print(f'Completed page batches: {len(state["completed"])}')
+        print(f'State: {state_path}')
+        print(f'Batch list: {ids_path}')
+        print('Collection only. Database has not been modified.')
+
+
+if __name__ == '__main__':
+    main()
+
+
+======================================================================
+FILE: src/extract/parse_amazon_html.py
+======================================================================
+from pathlib import Path
+from datetime import datetime, timezone
+import csv
+import re
+
+from bs4 import BeautifulSoup
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROBE_DIR = PROJECT_ROOT / "data/raw/source_probe"
+chrome_files = list(PROBE_DIR.glob("chrome_*.html"))
+
+if not chrome_files:
+    raise FileNotFoundError("No saved Chrome HTML files found.")
+
+INPUT_FILE = max(chrome_files, key=lambda path: path.stat().st_mtime)
+OUTPUT_FILE = PROJECT_ROOT / "data/raw/products_sample.csv"
+
+
+def get_text(card, selector):
+    element = card.select_one(selector)
+    return element.get_text(" ", strip=True) if element else None
+
+
+def main():
+    if not INPUT_FILE.exists():
+        raise FileNotFoundError(f"Missing input file: {INPUT_FILE}")
+
+    soup = BeautifulSoup(
+        INPUT_FILE.read_text(encoding="utf-8"),
+        "html.parser",
+    )
+
+    cards = soup.select(
+        '[data-component-type="s-search-result"][data-asin]'
+    )
+
+    rows = []
+    seen = set()
+    parsed_at = datetime.now(timezone.utc).isoformat()
+
+    for card in cards:
+        asin = card.get("data-asin", "").strip()
+
+        if not asin or asin in seen:
+            continue
+
+        seen.add(asin)
+
+        price_raw = get_text(
+            card, ".a-price:not(.a-text-price) .a-offscreen"
+        )
+        rating_raw = get_text(card, ".a-icon-alt")
+
+        count_element = card.select_one(
+            'a[aria-label$=" ratings"]'
+        )
+        count_raw = (
+            count_element.get("aria-label")
+            if count_element else None
+        )
+
+        rating_match = re.search(
+            r"([\d.]+) out of 5", rating_raw or ""
+        )
+        count_match = re.search(
+            r"([\d,]+) ratings", count_raw or ""
+        )
+
+        rows.append({
+            "asin": asin,
+            "product_name": get_text(card, "h2"),
+            "price_raw": price_raw,
+            "rating": (
+                float(rating_match.group(1))
+                if rating_match else None
+            ),
+            "ratings_count": (
+                int(count_match.group(1).replace(",", ""))
+                if count_match else None
+            ),
+            "product_url": f"https://www.amazon.com/dp/{asin}",
+            "source_file": INPUT_FILE.name,
+            "parsed_at_utc": parsed_at,
+        })
+
+    if not rows:
+        raise ValueError("No products found. Check the input HTML.")
+
+    with OUTPUT_FILE.open(
+        "w", newline="", encoding="utf-8-sig"
+    ) as file:
+        writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    print(f"Products extracted: {len(rows)}")
+    print(f"Missing prices: {sum(not r['price_raw'] for r in rows)}")
+    print(f"Saved to: {OUTPUT_FILE}")
+
+
+if __name__ == "__main__":
+    main()
+
+======================================================================
+FILE: src/extract/probe_amazon.py
+======================================================================
+from pathlib import Path
+from datetime import datetime, timezone
+import json
+
+import requests
+from bs4 import BeautifulSoup
+
+
+# الوصول لفولدر المشروع مهما كان مكان تشغيل الملف
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+OUTPUT_DIR = PROJECT_ROOT / "data" / "raw" / "source_probe"
+
+
+def main():
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    url = "https://www.amazon.com/s?k=computer+mouse"
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+
+    try:
+        response = requests.get(url, timeout=30)
+    except requests.RequestException as error:
+        print(f"Connection failed: {error}")
+        return
+
+    html_path = OUTPUT_DIR / f"amazon_{timestamp}.html"
+    html_path.write_text(response.text, encoding="utf-8")
+
+    soup = BeautifulSoup(response.text, "html.parser")
+    title = soup.title.get_text(strip=True) if soup.title else ""
+
+    # مؤشر مبدئي فقط لوجود نتائج منتجات
+    cards = soup.select(
+        '[data-component-type="s-search-result"][data-asin]'
+    )
+    product_ids = {
+        card.get("data-asin")
+        for card in cards
+        if card.get("data-asin")
+    }
+
+    report = {
+        "requested_url": url,
+        "final_url": response.url,
+        "collected_at_utc": timestamp,
+        "http_status": response.status_code,
+        "page_title": title,
+        "unique_product_ids_found": len(product_ids),
+        "html_file": html_path.name,
+    }
+
+    report_path = OUTPUT_DIR / f"report_{timestamp}.json"
+    report_path.write_text(
+        json.dumps(report, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
+
+======================================================================
+FILE: src/extract/probe_browser.py
+======================================================================
+from pathlib import Path
+from datetime import datetime, timezone
+import json
+
+from playwright.sync_api import (
+    sync_playwright,
+    TimeoutError as PlaywrightTimeoutError,
+)
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+OUTPUT_DIR = PROJECT_ROOT / "data/raw/source_probe"
+
+
+def main():
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    url = "https://www.amazon.com/s?k=computer+mouse"
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=False)
+
+        try:
+            page = browser.new_page()
+            response = page.goto(
+                url,
+                wait_until="domcontentloaded",
+                timeout=45000,
+            )
+
+            selector = (
+                '[data-component-type="s-search-result"][data-asin]'
+            )
+
+            if response and response.ok:
+                try:
+                    page.locator(selector).first.wait_for(
+                        state="attached",
+                        timeout=15000,
+                    )
+                except PlaywrightTimeoutError:
+                    pass
+
+            html_path = OUTPUT_DIR / f"browser_{timestamp}.html"
+            html_path.write_text(page.content(), encoding="utf-8")
+
+            asins = page.locator(selector).evaluate_all(
+                "(cards) => cards.map(card => card.getAttribute('data-asin'))"
+            )
+
+            report = {
+                "requested_url": url,
+                "final_url": page.url,
+                "http_status": response.status if response else None,
+                "page_title": page.title(),
+                "unique_product_ids_found": len(
+                    {asin for asin in asins if asin}
+                ),
+                "html_file": html_path.name,
+            }
+
+            report_path = OUTPUT_DIR / f"browser_report_{timestamp}.json"
+            report_path.write_text(
+                json.dumps(report, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+            input("\nPress Enter to close the browser...")
+
+        finally:
+            browser.close()
+
+
+if __name__ == "__main__":
+    main()
+
+======================================================================
+FILE: src/extract/probe_chrome.py
+======================================================================
+from pathlib import Path
+from datetime import datetime, timezone
+import json
+
+from playwright.sync_api import (
+    sync_playwright,
+    TimeoutError as PlaywrightTimeoutError,
+)
+
+
+ROOT = Path(__file__).resolve().parents[2]
+OUTPUT = ROOT / "data/raw/source_probe"
+
+
+def main():
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            channel="chrome",
+            headless=False,
+        )
+
+        try:
+            context = browser.new_context()
+            page = context.new_page()
+
+            home = page.goto(
+                "https://www.amazon.com/",
+                wait_until="domcontentloaded",
+                timeout=45000,
+            )
+            print("Homepage status:", home.status if home else None)
+            print("Homepage title:", page.title())
+
+            if not home or not home.ok:
+                print("Homepage failed; stopping the test.")
+            else:
+                page.wait_for_timeout(5000)
+
+                response = page.goto(
+                    "https://www.amazon.com/s?k=computer+mouse",
+                    wait_until="domcontentloaded",
+                    timeout=45000,
+                )
+
+                selector = (
+                    '[data-component-type="s-search-result"][data-asin]'
+                )
+
+                if response and response.ok:
+                    try:
+                        page.locator(selector).first.wait_for(
+                            state="attached",
+                            timeout=15000,
+                        )
+                    except PlaywrightTimeoutError:
+                        pass
+
+                asins = page.locator(selector).evaluate_all(
+                    "(cards) => cards.map(c => c.getAttribute('data-asin'))"
+                )
+
+                print(json.dumps({
+                    "http_status": response.status if response else None,
+                    "page_title": page.title(),
+                    "final_url": page.url,
+                    "unique_products": len({a for a in asins if a}),
+                }, indent=2, ensure_ascii=False))
+
+            (OUTPUT / f"chrome_{stamp}.html").write_text(
+                page.content(),
+                encoding="utf-8",
+            )
+            page.screenshot(path=str(OUTPUT / f"chrome_{stamp}.png"))
+            input("Press Enter to close...")
+
+        finally:
+            browser.close()
+
+
+if __name__ == "__main__":
+    main()
+
+======================================================================
+FILE: src/generate/generate_incremental_batch.py
+======================================================================
+"""Create a disjoint, synthetic append batch using read-only database state."""
+import argparse
+import contextlib
+import csv
+import io
+import json
+import os
+import re
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import psycopg
+from psycopg import sql
+from dotenv import dotenv_values
+import generate_store_data as generator
+from validate_incremental_data import validate
+
+ROOT=Path(__file__).resolve().parents[2]
+VERSION='1.0.0'
+
+
+def get_parent_state(run_id):
+    config={**dotenv_values(ROOT/'.env'),**os.environ}
+    for key in ['POSTGRES_DB','POSTGRES_USER','POSTGRES_PASSWORD']:
+        if not config.get(key):raise ValueError(f'Missing configuration: {key}')
+    with psycopg.connect(host=config.get('POSTGRES_HOST','127.0.0.1'),port=int(config.get('POSTGRES_PORT','5433')),
+                         dbname=config['POSTGRES_DB'],user=config['POSTGRES_USER'],password=config['POSTGRES_PASSWORD'],
+                         connect_timeout=10) as conn:
+        with conn.cursor() as cur:
+            cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+            cur.execute('SELECT manifest_sha256,manifest FROM store.ingestion_runs WHERE run_id=%s',(run_id,))
+            result=cur.fetchone()
+            if result is None:raise ValueError('Parent run must be loaded first')
+            digest,manifest=result
+            cur.execute('SELECT source_manifest_sha256 FROM warehouse.build_runs WHERE run_id=%s',(run_id,))
+            built=cur.fetchone()
+            if built is None or built[0].strip()!=digest.strip():
+                raise ValueError('Parent warehouse must have a successful build with the same source fingerprint')
+            cur.execute('SELECT last_ordered_at_utc,id_maxima,cumulative_counts FROM store.pipeline_state WHERE run_id=%s',(run_id,))
+            pstate=cur.fetchone()
+            if pstate and pstate[2]==manifest['expected_counts']:
+                last,offsets,counts=pstate[0],dict(pstate[1]),dict(pstate[2])
+            else:
+                counts={};offsets={}
+                for table,column in [('customers','customer_id'),('orders','order_id'),('payments','payment_id')]:
+                    cur.execute(sql.SQL('SELECT count(*),max(substring({} FROM 2)::bigint) FROM store.{} WHERE run_id=%s').format(
+                        sql.Identifier(column),sql.Identifier(table)),(run_id,))
+                    count,maximum=cur.fetchone();counts[table]=count;offsets[table]=int(maximum or 0)
+                for table in ['products','order_items']:
+                    cur.execute(sql.SQL('SELECT count(*) FROM store.{} WHERE run_id=%s').format(sql.Identifier(table)),(run_id,))
+                    counts[table]=cur.fetchone()[0]
+                if counts!=manifest['expected_counts']:
+                    raise ValueError('Parent table counts differ from ingestion metadata; refusing to allocate IDs')
+                for table,source_table in [('dim_product','products'),('dim_customer','customers'),('fact_sales','order_items')]:
+                    cur.execute(sql.SQL('SELECT count(*) FROM warehouse.{} WHERE run_id=%s').format(sql.Identifier(table)),(run_id,))
+                    if cur.fetchone()[0]!=counts[source_table]:
+                        raise ValueError('Warehouse is behind the parent source; build it before preparing another batch')
+                cur.execute('SELECT max(ordered_at_utc) FROM store.orders WHERE run_id=%s',(run_id,))
+                last=cur.fetchone()[0]
+                if last is None:raise ValueError('Parent has no orders')
+    return dict(source_manifest_sha256=digest.strip(),source_catalog_sha256=manifest['source_catalog_sha256'],
+                counts=counts,id_offsets=offsets,last_ordered_at_utc=generator.stamp(last.astimezone(timezone.utc)))
+
+
+def rewrite_csv(path,transform):
+    with path.open(encoding='utf-8-sig',newline='') as f:
+        rd=csv.DictReader(f);fields=rd.fieldnames;rows=list(rd)
+    for row in rows:transform(row)
+    with path.open('w',encoding='utf-8',newline='') as f:
+        w=csv.DictWriter(f,fieldnames=fields);w.writeheader();w.writerows(rows)
+
+
+def create_batch(args,state):
+    dest=ROOT/'data/raw/incremental_runs'/args.run_id/args.batch_id
+    if dest.exists():raise FileExistsError(f'Batch exists: {dest}. Validate it instead of regenerating.')
+    catalog=ROOT/'data/raw/synthetic_runs'/args.run_id/'catalog_snapshot.csv'
+    if generator.hashfile(catalog)!=state['source_catalog_sha256']:
+        raise ValueError('Baseline catalog file differs from loaded source catalog fingerprint')
+    for field,count in [('customers',args.customers),('orders',args.orders),('payments',args.orders)]:
+        if state['id_offsets'][field]+count>999999999:raise ValueError('ID exceeds nine-digit project range')
+    last=datetime.fromisoformat(state['last_ordered_at_utc'].replace('Z','+00:00'))
+    start=(last+timedelta(days=1)).replace(hour=0,minute=0,second=0,microsecond=0)
+    end=start+timedelta(hours=23)
+    offsets=state['id_offsets']
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    # Reuse the tested baseline generator privately; final output appears only after validation.
+    with tempfile.TemporaryDirectory(prefix='.increment-',dir=dest.parent) as tmp:
+        previous_root=generator.ROOT
+        try:
+            generator.ROOT=Path(tmp)
+            opts=SimpleNamespace(run_id='template',catalog=str(catalog),customers=args.customers,
+                                 orders=args.orders,items=args.items,seed=args.seed)
+            with contextlib.redirect_stdout(io.StringIO()):generator.generate(opts)
+        finally:
+            generator.ROOT=previous_root
+        folder=Path(tmp)/'data/raw/synthetic_runs/template'
+        def id_map(value,kind):return value[0]+f'{int(value[1:])+offsets[kind]:09d}'
+        def customer(row):
+            row['customer_id']=id_map(row['customer_id'],'customers')
+            number=int(row['customer_id'][1:])
+            row['customer_name']=f'Synthetic Customer {number:09d}'
+            row['email']=f'customer{number:09d}@example.invalid'
+            row['registered_at_utc']=generator.stamp(start-timedelta(days=1))
+        def order(row):
+            row['order_id']=id_map(row['order_id'],'orders')
+            row['customer_id']=id_map(row['customer_id'],'customers')
+            old=datetime.fromisoformat(row['ordered_at_utc'].replace('Z','+00:00'))
+            fraction=(old-generator.START).total_seconds()/(generator.END-generator.START).total_seconds()
+            row['ordered_at_utc']=generator.stamp(start+timedelta(seconds=int(fraction*(end-start).total_seconds())))
+        rewrite_csv(folder/'customers.csv',customer)
+        rewrite_csv(folder/'orders.csv',order)
+        rewrite_csv(folder/'order_items.csv',lambda r:r.update(order_id=id_map(r['order_id'],'orders')))
+        with (folder/'orders.csv').open(newline='') as f:
+            order_times={r['order_id']:datetime.fromisoformat(r['ordered_at_utc'].replace('Z','+00:00')) for r in csv.DictReader(f)}
+        payments=[]
+        with (folder/'payments.jsonl').open(encoding='utf-8') as f:
+            for line in f:
+                p=json.loads(line);p['order_id']=id_map(p['order_id'],'orders');p['payment_id']=id_map(p['payment_id'],'payments')
+                p['attempted_at_utc']=generator.stamp(order_times[p['order_id']]+timedelta(minutes=2))
+                p['paid_at_utc']=generator.stamp(order_times[p['order_id']]+timedelta(minutes=3)) if p['payment_status']=='paid' else None
+                payments.append(p)
+        with (folder/'payments.jsonl').open('w',encoding='utf-8') as f:
+            for p in payments:f.write(json.dumps(p,separators=(',',':'))+'\n')
+        manifest=json.loads((folder/'manifest.json').read_text())
+        manifest.update(run_id=args.run_id,parent_run_id=args.run_id,batch_id=args.batch_id,
+                        batch_type='new_orders_only',incremental_generator_version=VERSION,
+                        parent_state=state,id_offsets=offsets,start_utc=generator.stamp(start),end_utc=generator.stamp(end))
+        manifest['assumptions'] += ['Append-only synthetic batch: only new customers and new orders; no changes to existing order statuses.',
+                                    'Order dates represent the next fictional simulation day after the parent watermark; no claim of real observed sales.']
+        manifest['files']={name:dict(sha256=generator.hashfile(folder/name),bytes=(folder/name).stat().st_size) for name in manifest['files']}
+        (folder/'manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
+        report=validate(folder)
+        (folder/'validation_report.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
+        # Reject a competing writer rather than replacing a prepared batch.
+        if dest.exists():raise FileExistsError('Another process has already created this batch')
+        folder.rename(dest)
+    summary=dict(parent_run_id=args.run_id,batch_id=args.batch_id,**report,
+                 new_customer_range=[f'C{offsets["customers"]+1:09d}',f'C{offsets["customers"]+args.customers:09d}'],
+                 new_order_range=[f'O{offsets["orders"]+1:09d}',f'O{offsets["orders"]+args.orders:09d}'],
+                 new_payment_range=[f'P{offsets["payments"]+1:09d}',f'P{offsets["payments"]+args.orders:09d}'],
+                 parent_watermark=state['last_ordered_at_utc'],new_start_utc=generator.stamp(start),new_end_utc=generator.stamp(end))
+    print(json.dumps(summary,indent=2))
+    print(f'Output: {dest}')
+    print('Files prepared only. Database has not been modified.')
+    return dest
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--run-id',required=True)
+    p.add_argument('--batch-id',required=True)
+    p.add_argument('--customers',type=int,default=1000)
+    p.add_argument('--orders',type=int,default=4000)
+    p.add_argument('--items',type=int,default=10000)
+    p.add_argument('--seed',type=int,default=43)
+    args=p.parse_args()
+    for value in [args.run_id,args.batch_id]:
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}',value):raise ValueError('Invalid run/batch ID')
+    if not 1<=args.customers<=args.orders<=100000 or not args.orders<=args.items<=5*args.orders:
+        raise ValueError('Require 1<=customers<=orders<=100000 and orders<=items<=5*orders')
+    dest=ROOT/'data/raw/incremental_runs'/args.run_id/args.batch_id
+    if dest.exists():raise FileExistsError('Batch exists; use validate_incremental_data.py to check it')
+    print('Reading parent IDs, counts and event-time watermark (read-only)...',flush=True)
+    state=get_parent_state(args.run_id)
+    print('Generating and validating the incremental batch...',flush=True)
+    create_batch(args,state)
+
+if __name__=='__main__':
+    main()
+
+
+======================================================================
+FILE: src/generate/generate_store_data.py
+======================================================================
+"""Generate reproducible fictional store data from a reviewed product catalog.
+No network requests, database writes, or third-party dependencies.
+"""
+import argparse
+import csv
+import hashlib
+import json
+import random
+import re
+import shutil
+import sys
+from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
+from pathlib import Path
+from statistics import median
+
+ROOT = Path(__file__).resolve().parents[2]
+VERSION = '1.0.0'
+START = datetime(2025, 1, 1, tzinfo=timezone.utc)
+END = datetime(2026, 10, 21, 23, 0, tzinfo=timezone.utc)
+EXPLICIT_FALLBACK = {'3D input controllers': 500000}  # 5000.00 EGP, arbitrary project assumption
+CUSTOMER_FIELDS = ['customer_id','customer_name','email','city','country','registered_at_utc','is_synthetic']
+ORDER_FIELDS = ['order_id','customer_id','ordered_at_utc','order_status','currency','items_count','subtotal','discount_amount','net_items_amount','shipping_amount','order_total','is_synthetic']
+ITEM_FIELDS = ['order_id','line_number','asin','quantity','unit_price','discount_percent','gross_amount','discount_amount','net_amount','currency','price_method','is_synthetic']
+PRICE_FIELDS = ['asin','category','source_price','source_currency','anchor_price','anchor_currency','anchor_method','is_synthetic_anchor']
+
+def money(cents):
+    return f'{cents // 100}.{cents % 100:02d}'
+
+def cents(value):
+    v = Decimal(value)
+    if not v.is_finite() or v <= 0:
+        raise ValueError(f'Price must be finite and positive: {value}')
+    if v != v.quantize(Decimal('.01')):
+        raise ValueError(f'Price has more than two decimal places: {value}')
+    return int(v * 100)
+
+def hashfile(path):
+    h = hashlib.sha256()
+    with path.open('rb') as f:
+        for chunk in iter(lambda:f.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+def stamp(dt):
+    return dt.isoformat().replace('+00:00','Z')
+
+def load_catalog(path):
+    with path.open(encoding='utf-8-sig',newline='') as f:
+        reader = csv.DictReader(f)
+        required = {'asin','final_category','simulation_scope','price','currency'}
+        if not required <= set(reader.fieldnames or []):
+            raise ValueError(f'Catalog requires {sorted(required)}')
+        rows = list(reader)
+    if not rows or len({r['asin'] for r in rows}) != len(rows):
+        raise ValueError('Catalog must be nonempty with unique ASINs')
+    groups = defaultdict(list)
+    for r in rows:
+        if r['simulation_scope'] != 'include' or not re.fullmatch(r'[A-Z0-9]{10}',r['asin']):
+            raise ValueError(f'Invalid or ineligible product: {r["asin"]}')
+        if r['price']:
+            if r['currency'] != 'EGP':
+                raise ValueError('This simulation supports EGP only; no currency conversion is assumed')
+            groups[r['final_category']].append(cents(r['price']))
+        elif r['currency']:
+            raise ValueError('Missing source price should have missing source currency')
+    result = []
+    for r in sorted(rows,key=lambda x:x['asin']):
+        category = r['final_category']
+        if r['price']:
+            anchor, method = cents(r['price']), 'observed_snapshot_anchor'
+        elif groups[category]:
+            anchor = int(Decimal(str(median(groups[category]))).quantize(Decimal('1'),rounding=ROUND_HALF_UP))
+            method = 'category_median_anchor'
+        elif category in EXPLICIT_FALLBACK:
+            anchor, method = EXPLICIT_FALLBACK[category], 'explicit_project_fallback'
+        else:
+            raise ValueError(f'No observed prices or explicit fallback for {category}')
+        result.append(dict(asin=r['asin'],category=category,source_price=r['price'],
+                           source_currency=r['currency'],anchor_price=money(anchor),anchor_currency='EGP',
+                           anchor_method=method,is_synthetic_anchor='true'))
+    return result
+
+def writer(handle, fields):
+    w = csv.DictWriter(handle,fieldnames=fields)
+    w.writeheader()
+    return w
+
+def generate(args):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}',args.run_id):
+        raise ValueError('run-id must contain letters, numbers, underscores or hyphens, max 64 chars')
+    if not 1 <= args.customers <= args.orders or not args.orders <= args.items <= 5 * args.orders:
+        raise ValueError('Require 1 <= customers <= orders and orders <= items <= 5*orders')
+    catalog = (ROOT / args.catalog).resolve()
+    products = load_catalog(catalog)
+    if len(products) < 5:
+        raise ValueError('At least five catalog products are required')
+    dest = ROOT / 'data' / 'raw' / 'synthetic_runs' / args.run_id
+    pending = dest.with_name(dest.name + '.partial')
+    if dest.exists() or pending.exists():
+        raise FileExistsError(f'Run already exists: {dest}. Use a new run-id; existing files are never overwritten.')
+    pending.mkdir(parents=True)
+    try:
+        # Store the exact input snapshot so the run stays independently auditable.
+        shutil.copyfile(catalog,pending/'catalog_snapshot.csv')
+        with (pending/'product_price_anchors.csv').open('w',encoding='utf-8',newline='') as f:
+            writer(f,PRICE_FIELDS).writerows(products)
+        rng = random.Random(args.seed)
+        cities = ['Cairo','Giza','Alexandria','Banha','Mansoura','Tanta','Asyut','Zagazig']
+        with (pending/'customers.csv').open('w',encoding='utf-8',newline='') as f:
+            w = writer(f,CUSTOMER_FIELDS)
+            for i in range(1,args.customers+1):
+                w.writerow(dict(customer_id=f'C{i:09d}',customer_name=f'Synthetic Customer {i:09d}',
+                                email=f'customer{i:09d}@example.invalid',city=rng.choice(cities),country='EG',
+                                registered_at_utc=stamp(datetime(2024,1,1,tzinfo=timezone.utc)+timedelta(days=rng.randrange(366))),
+                                is_synthetic='true'))
+        # Allocate exactly the requested line count, with one to five distinct ASINs per order.
+        counts = [1] * args.orders
+        for _ in range(args.items-args.orders):
+            pos = rng.randrange(args.orders)
+            while counts[pos] == 5:
+                pos = rng.randrange(args.orders)
+            counts[pos] += 1
+        customer_ids = list(range(1,args.customers+1))
+        rng.shuffle(customer_ids)
+        eligible_indices = list(range(len(products)))
+        with (pending/'orders.csv').open('w',encoding='utf-8',newline='') as of, \
+             (pending/'order_items.csv').open('w',encoding='utf-8',newline='') as itf, \
+             (pending/'payments.jsonl').open('w',encoding='utf-8',newline='') as pf:
+            ow, iw = writer(of,ORDER_FIELDS), writer(itf,ITEM_FIELDS)
+            for i, count in enumerate(counts,1):
+                order_id = f'O{i:09d}'
+                cust = customer_ids[i-1] if i <= args.customers else rng.randint(1,args.customers)
+                ordered = START + timedelta(seconds=rng.randrange(int((END-START).total_seconds())+1))
+                status = rng.choices(['completed','cancelled','payment_failed'],weights=[90,6,4],k=1)[0]
+                selected = rng.sample(eligible_indices,count)
+                subtotal = discount_total = 0
+                for line, idx in enumerate(selected,1):
+                    p = products[idx]
+                    anchor = cents(p['anchor_price'])
+                    unit = max(1,(anchor * rng.randint(85,115)+50)//100)
+                    qty = rng.choices([1,2,3,4],weights=[75,17,6,2],k=1)[0]
+                    discount = rng.choice([0,0,0,5,10,15])
+                    gross = unit * qty
+                    reduction = (gross * discount + 50)//100
+                    subtotal += gross
+                    discount_total += reduction
+                    iw.writerow(dict(order_id=order_id,line_number=line,asin=p['asin'],quantity=qty,
+                                     unit_price=money(unit),discount_percent=discount,gross_amount=money(gross),
+                                     discount_amount=money(reduction),net_amount=money(gross-reduction),
+                                     currency='EGP',price_method=p['anchor_method']+'_synthetic_variation',is_synthetic='true'))
+                net = subtotal-discount_total
+                shipping = 0 if net >= 200000 else rng.choice([4000,5000,6000])
+                total = net+shipping
+                ow.writerow(dict(order_id=order_id,customer_id=f'C{cust:09d}',ordered_at_utc=stamp(ordered),
+                                 order_status=status,currency='EGP',items_count=count,subtotal=money(subtotal),
+                                 discount_amount=money(discount_total),net_items_amount=money(net),
+                                 shipping_amount=money(shipping),order_total=money(total),is_synthetic='true'))
+                payment = dict(payment_id=f'P{i:09d}',order_id=order_id,currency='EGP',
+                               payment_method=rng.choice(['card','mobile_wallet','bank_transfer']),
+                               payment_status={'completed':'paid','cancelled':'cancelled','payment_failed':'failed'}[status],
+                               amount_due=money(total),amount_paid=money(total if status=='completed' else 0),
+                               attempted_at_utc=stamp(ordered+timedelta(minutes=2)),
+                               paid_at_utc=stamp(ordered+timedelta(minutes=3)) if status=='completed' else None,
+                               is_synthetic=True)
+                pf.write(json.dumps(payment,separators=(',',':'))+'\n')
+                if i % 50000 == 0:
+                    print(f'Generated orders: {i:,}/{args.orders:,}',flush=True)
+        files = sorted(p.name for p in pending.iterdir() if p.is_file())
+        manifest = dict(status='complete',generator_version=VERSION,seed=args.seed,run_id=args.run_id,
+                        expected_counts=dict(customers=args.customers,orders=args.orders,order_items=args.items,payments=args.orders,products=len(products)),
+                        source_catalog_sha256=hashfile(catalog),start_utc=stamp(START),end_utc=stamp(END),
+                        anchor_method_counts=dict(Counter(p['anchor_method'] for p in products)),
+                        explicit_fallback_egp={k:money(v) for k,v in EXPLICIT_FALLBACK.items()},
+                        assumptions=['All customers, orders, payments and sale prices are fictional.',
+                         'Snapshot catalog prices are simulation anchors, not historical Amazon prices.',
+                         'Uniform product and date sampling; proportions are arbitrary project assumptions.',
+                         'Completed orders count as realized simulated sales; cancelled/failed orders do not.',
+                         'No returns, partial payments, tax breakdown or real payment processing modeled.',
+                         'EGP amounts use integer cents, half-up rounding; shipping is order-level only.'],
+                        files={name:dict(sha256=hashfile(pending/name),bytes=(pending/name).stat().st_size) for name in files})
+        (pending/'manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
+        from validate_store_data import validate
+        report = validate(pending)
+        (pending/'validation_report.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
+        pending.rename(dest)
+        print(json.dumps(report,indent=2))
+        print(f'Output: {dest}')
+    except Exception:
+        print(f'Incomplete run retained for diagnosis: {pending}',file=sys.stderr)
+        raise
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--run-id',required=True)
+    p.add_argument('--catalog',default='data/reference/catalog_final/simulation_products.csv')
+    p.add_argument('--customers',type=int,default=100000)
+    p.add_argument('--orders',type=int,default=400000)
+    p.add_argument('--items',type=int,default=1000000)
+    p.add_argument('--seed',type=int,default=42)
+    generate(p.parse_args())
+
+if __name__=='__main__':
+    main()
+
+
+======================================================================
+FILE: src/generate/validate_incremental_data.py
+======================================================================
+"""Stream checks of generated store files, keys, arithmetic and file hashes."""
+import argparse
+import csv
+import itertools
+import json
+from collections import Counter
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+from generate_store_data import ROOT, hashfile, load_catalog
+
+def check(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+def amount(text):
+    value = Decimal(text)
+    check(value.is_finite() and value>=0 and value==value.quantize(Decimal('.01')),f'Invalid amount: {text}')
+    return int(value*100)
+
+def time(text):
+    dt = datetime.fromisoformat(text.replace('Z','+00:00'))
+    check(dt.tzinfo is not None,'Timestamp requires timezone')
+    return dt
+
+def validate(folder):
+    manifest = json.loads((folder/'manifest.json').read_text(encoding='utf-8'))
+    check(manifest['status']=='complete','Incomplete manifest')
+    expected_files = {'catalog_snapshot.csv','product_price_anchors.csv','customers.csv','orders.csv','order_items.csv','payments.jsonl'}
+    check(set(manifest['files'])==expected_files,'Manifest file list mismatch')
+    for name, info in manifest['files'].items():
+        path = folder/name
+        check(path.stat().st_size==info['bytes'] and hashfile(path)==info['sha256'],f'File integrity mismatch: {name}')
+    check(hashfile(folder/'catalog_snapshot.csv')==manifest['source_catalog_sha256'],'Catalog snapshot hash mismatch')
+    expected = manifest['expected_counts']
+    offsets = manifest.get('id_offsets', {'customers':0,'orders':0,'payments':0})
+    check(set(offsets)=={'customers','orders','payments'},'Invalid ID offset fields')
+    check(all(type(v) is int and v>=0 for v in offsets.values()),'Invalid ID offsets')
+    if manifest.get('batch_type')=='new_orders_only':
+        check(manifest['run_id']==manifest['parent_run_id'],'Incremental parent/run mismatch')
+        check(time(manifest['start_utc'])>time(manifest['parent_state']['last_ordered_at_utc']), 'Incremental dates overlap source watermark')
+        check(offsets==manifest['parent_state']['id_offsets'],'Offsets differ from parent snapshot')
+    with (folder/'product_price_anchors.csv').open(encoding='utf-8',newline='') as f:
+        anchors_list = list(csv.DictReader(f))
+    check(anchors_list==load_catalog(folder/'catalog_snapshot.csv'),'Price anchors differ from catalog rules')
+    anchors = {r['asin']:r for r in anchors_list}
+    check(len(anchors)==expected['products'],'Product count mismatch')
+    customers = {}
+    with (folder/'customers.csv').open(encoding='utf-8',newline='') as f:
+        for i,r in enumerate(csv.DictReader(f),1):
+            check(r['customer_id']==f'C{i+offsets["customers"]:09d}','Customer key sequence mismatch')
+            check(r['is_synthetic']=='true' and r['email']==f'customer{i+offsets["customers"]:09d}@example.invalid','Invalid synthetic customer')
+            customers[r['customer_id']]=time(r['registered_at_utc'])
+    check(len(customers)==expected['customers'],'Customer count mismatch')
+    counts = Counter()
+    used_customers, used_products = set(), set()
+    start,end = time(manifest['start_utc']),time(manifest['end_utc'])
+    with (folder/'orders.csv').open(encoding='utf-8',newline='') as of, \
+         (folder/'order_items.csv').open(encoding='utf-8',newline='') as itf, \
+         (folder/'payments.jsonl').open(encoding='utf-8') as pf:
+        orders = csv.DictReader(of)
+        item_groups = itertools.groupby(csv.DictReader(itf),key=lambda r:r['order_id'])
+        for i,triple in enumerate(itertools.zip_longest(orders,item_groups,pf),1):
+            order,group,payment_line = triple
+            check(order is not None and group is not None and payment_line is not None,'Order/item/payment groups have different lengths')
+            order_id = f'O{i+offsets["orders"]:09d}'
+            check(order['order_id']==order_id and group[0]==order_id,'Order/item key or sort mismatch')
+            check(order['is_synthetic']=='true' and order['currency']=='EGP','Invalid order provenance/currency')
+            cust=order['customer_id']
+            check(cust in customers,'Unknown customer')
+            ordered=time(order['ordered_at_utc'])
+            check(customers[cust]<=ordered and start<=ordered<=end,'Invalid order/customer date')
+            used_customers.add(cust)
+            items=list(group[1])
+            check(1<=len(items)<=5 and len(items)==int(order['items_count']),'Invalid item count')
+            seen=set()
+            subtotal=discount_total=0
+            for line,r in enumerate(items,1):
+                asin=r['asin']
+                check(asin in anchors and asin not in seen,'Unknown or repeated ASIN within order')
+                check(int(r['line_number'])==line,'Duplicate/missing line number')
+                check(r['is_synthetic']=='true' and r['currency']=='EGP','Invalid item provenance/currency')
+                check(r['price_method']==anchors[asin]['anchor_method']+'_synthetic_variation','Price method mismatch')
+                seen.add(asin);used_products.add(asin)
+                qty,unit,discount=int(r['quantity']),amount(r['unit_price']),int(r['discount_percent'])
+                check(1<=qty<=4 and unit>0 and discount in {0,5,10,15},'Invalid quantity/price/discount')
+                anchor=amount(anchors[asin]['anchor_price'])
+                check(max(1,(anchor*85+50)//100)<=unit<=max(1,(anchor*115+50)//100),'Unit price outside simulated range')
+                gross=unit*qty
+                reduction=(gross*discount+50)//100
+                check(amount(r['gross_amount'])==gross and amount(r['discount_amount'])==reduction and amount(r['net_amount'])==gross-reduction,'Item arithmetic mismatch')
+                subtotal+=gross;discount_total+=reduction;counts['order_items']+=1
+            net=subtotal-discount_total
+            shipping=amount(order['shipping_amount'])
+            check(shipping==0 if net>=200000 else shipping in {4000,5000,6000},'Shipping rule mismatch')
+            total=net+shipping
+            for field,wanted in [('subtotal',subtotal),('discount_amount',discount_total),('net_items_amount',net),('order_total',total)]:
+                check(amount(order[field])==wanted,f'Order {field} mismatch')
+            payment=json.loads(payment_line)
+            status=order['order_status']
+            check(status in {'completed','cancelled','payment_failed'},'Invalid order status')
+            check(payment['order_id']==order_id and payment['payment_id']==f'P{i+offsets["payments"]:09d}','Payment key mismatch')
+            check(payment['is_synthetic'] is True and payment['currency']=='EGP','Invalid payment provenance/currency')
+            check(payment['payment_method'] in {'card','mobile_wallet','bank_transfer'},'Invalid payment method')
+            check(payment['payment_status']=={'completed':'paid','cancelled':'cancelled','payment_failed':'failed'}[status],'Payment/order status mismatch')
+            check(amount(payment['amount_due'])==total and amount(payment['amount_paid'])==(total if status=='completed' else 0),'Payment amount mismatch')
+            check(time(payment['attempted_at_utc'])>=ordered,'Payment precedes order')
+            if status=='completed':
+                check(payment['paid_at_utc'] is not None and time(payment['paid_at_utc'])>=time(payment['attempted_at_utc']),'Invalid paid timestamp')
+            else:
+                check(payment['paid_at_utc'] is None,'Unpaid order has paid timestamp')
+            counts['orders']+=1;counts['payments']+=1;counts[status]+=1
+    for field in ['orders','payments','order_items']:
+        check(counts[field]==expected[field],f'{field} count mismatch')
+    check(len(used_customers)==expected['customers'],'Not all generated customers are referenced')
+    return dict(status='passed',customers=len(customers),orders=counts['orders'],
+                order_items=counts['order_items'],payments=counts['payments'],
+                order_status_counts={k:counts[k] for k in ['completed','cancelled','payment_failed']},
+                catalog_products=len(anchors),products_used=len(used_products),
+                foreign_keys_valid=True,amounts_reconciled=True,hashes_verified=True,
+                source_snapshot_preserved=True,database_modified=False)
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--run-id',required=True)
+    p.add_argument('--batch-id',required=True)
+    args=p.parse_args()
+    import re
+    for value in [args.run_id,args.batch_id]:
+        check(bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}',value)),'Invalid run/batch ID')
+    folder=ROOT/'data'/'raw'/'incremental_runs'/args.run_id/args.batch_id
+    manifest=json.loads((folder/'manifest.json').read_text(encoding='utf-8'))
+    check(manifest['parent_run_id']==args.run_id and manifest['batch_id']==args.batch_id,'Batch identity mismatch')
+    print(json.dumps(validate(folder),indent=2))
+
+if __name__=='__main__':
+    main()
+
+
+======================================================================
+FILE: src/generate/validate_store_data.py
+======================================================================
+"""Stream checks of generated store files, keys, arithmetic and file hashes."""
+import argparse
+import csv
+import itertools
+import json
+from collections import Counter
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+from generate_store_data import ROOT, hashfile, load_catalog
+
+def check(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+def amount(text):
+    value = Decimal(text)
+    check(value.is_finite() and value>=0 and value==value.quantize(Decimal('.01')),f'Invalid amount: {text}')
+    return int(value*100)
+
+def time(text):
+    dt = datetime.fromisoformat(text.replace('Z','+00:00'))
+    check(dt.tzinfo is not None,'Timestamp requires timezone')
+    return dt
+
+def validate(folder):
+    manifest = json.loads((folder/'manifest.json').read_text(encoding='utf-8'))
+    check(manifest['status']=='complete','Incomplete manifest')
+    expected_files = {'catalog_snapshot.csv','product_price_anchors.csv','customers.csv','orders.csv','order_items.csv','payments.jsonl'}
+    check(set(manifest['files'])==expected_files,'Manifest file list mismatch')
+    for name, info in manifest['files'].items():
+        path = folder/name
+        check(path.stat().st_size==info['bytes'] and hashfile(path)==info['sha256'],f'File integrity mismatch: {name}')
+    check(hashfile(folder/'catalog_snapshot.csv')==manifest['source_catalog_sha256'],'Catalog snapshot hash mismatch')
+    expected = manifest['expected_counts']
+    with (folder/'product_price_anchors.csv').open(encoding='utf-8',newline='') as f:
+        anchors_list = list(csv.DictReader(f))
+    check(anchors_list==load_catalog(folder/'catalog_snapshot.csv'),'Price anchors differ from catalog rules')
+    anchors = {r['asin']:r for r in anchors_list}
+    check(len(anchors)==expected['products'],'Product count mismatch')
+    customers = {}
+    with (folder/'customers.csv').open(encoding='utf-8',newline='') as f:
+        for i,r in enumerate(csv.DictReader(f),1):
+            check(r['customer_id']==f'C{i:09d}','Customer key sequence mismatch')
+            check(r['is_synthetic']=='true' and r['email']==f'customer{i:09d}@example.invalid','Invalid synthetic customer')
+            customers[r['customer_id']]=time(r['registered_at_utc'])
+    check(len(customers)==expected['customers'],'Customer count mismatch')
+    counts = Counter()
+    used_customers, used_products = set(), set()
+    start,end = time(manifest['start_utc']),time(manifest['end_utc'])
+    with (folder/'orders.csv').open(encoding='utf-8',newline='') as of, \
+         (folder/'order_items.csv').open(encoding='utf-8',newline='') as itf, \
+         (folder/'payments.jsonl').open(encoding='utf-8') as pf:
+        orders = csv.DictReader(of)
+        item_groups = itertools.groupby(csv.DictReader(itf),key=lambda r:r['order_id'])
+        for i,triple in enumerate(itertools.zip_longest(orders,item_groups,pf),1):
+            order,group,payment_line = triple
+            check(order is not None and group is not None and payment_line is not None,'Order/item/payment groups have different lengths')
+            order_id = f'O{i:09d}'
+            check(order['order_id']==order_id and group[0]==order_id,'Order/item key or sort mismatch')
+            check(order['is_synthetic']=='true' and order['currency']=='EGP','Invalid order provenance/currency')
+            cust=order['customer_id']
+            check(cust in customers,'Unknown customer')
+            ordered=time(order['ordered_at_utc'])
+            check(customers[cust]<=ordered and start<=ordered<=end,'Invalid order/customer date')
+            used_customers.add(cust)
+            items=list(group[1])
+            check(1<=len(items)<=5 and len(items)==int(order['items_count']),'Invalid item count')
+            seen=set()
+            subtotal=discount_total=0
+            for line,r in enumerate(items,1):
+                asin=r['asin']
+                check(asin in anchors and asin not in seen,'Unknown or repeated ASIN within order')
+                check(int(r['line_number'])==line,'Duplicate/missing line number')
+                check(r['is_synthetic']=='true' and r['currency']=='EGP','Invalid item provenance/currency')
+                check(r['price_method']==anchors[asin]['anchor_method']+'_synthetic_variation','Price method mismatch')
+                seen.add(asin);used_products.add(asin)
+                qty,unit,discount=int(r['quantity']),amount(r['unit_price']),int(r['discount_percent'])
+                check(1<=qty<=4 and unit>0 and discount in {0,5,10,15},'Invalid quantity/price/discount')
+                anchor=amount(anchors[asin]['anchor_price'])
+                check(max(1,(anchor*85+50)//100)<=unit<=max(1,(anchor*115+50)//100),'Unit price outside simulated range')
+                gross=unit*qty
+                reduction=(gross*discount+50)//100
+                check(amount(r['gross_amount'])==gross and amount(r['discount_amount'])==reduction and amount(r['net_amount'])==gross-reduction,'Item arithmetic mismatch')
+                subtotal+=gross;discount_total+=reduction;counts['order_items']+=1
+            net=subtotal-discount_total
+            shipping=amount(order['shipping_amount'])
+            check(shipping==0 if net>=200000 else shipping in {4000,5000,6000},'Shipping rule mismatch')
+            total=net+shipping
+            for field,wanted in [('subtotal',subtotal),('discount_amount',discount_total),('net_items_amount',net),('order_total',total)]:
+                check(amount(order[field])==wanted,f'Order {field} mismatch')
+            payment=json.loads(payment_line)
+            status=order['order_status']
+            check(status in {'completed','cancelled','payment_failed'},'Invalid order status')
+            check(payment['order_id']==order_id and payment['payment_id']==f'P{i:09d}','Payment key mismatch')
+            check(payment['is_synthetic'] is True and payment['currency']=='EGP','Invalid payment provenance/currency')
+            check(payment['payment_method'] in {'card','mobile_wallet','bank_transfer'},'Invalid payment method')
+            check(payment['payment_status']=={'completed':'paid','cancelled':'cancelled','payment_failed':'failed'}[status],'Payment/order status mismatch')
+            check(amount(payment['amount_due'])==total and amount(payment['amount_paid'])==(total if status=='completed' else 0),'Payment amount mismatch')
+            check(time(payment['attempted_at_utc'])>=ordered,'Payment precedes order')
+            if status=='completed':
+                check(payment['paid_at_utc'] is not None and time(payment['paid_at_utc'])>=time(payment['attempted_at_utc']),'Invalid paid timestamp')
+            else:
+                check(payment['paid_at_utc'] is None,'Unpaid order has paid timestamp')
+            counts['orders']+=1;counts['payments']+=1;counts[status]+=1
+    for field in ['orders','payments','order_items']:
+        check(counts[field]==expected[field],f'{field} count mismatch')
+    check(len(used_customers)==expected['customers'],'Not all generated customers are referenced')
+    return dict(status='passed',customers=len(customers),orders=counts['orders'],
+                order_items=counts['order_items'],payments=counts['payments'],
+                order_status_counts={k:counts[k] for k in ['completed','cancelled','payment_failed']},
+                catalog_products=len(anchors),products_used=len(used_products),
+                foreign_keys_valid=True,amounts_reconciled=True,hashes_verified=True,
+                source_snapshot_preserved=True,database_modified=False)
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--run-id',required=True)
+    args=p.parse_args()
+    import re
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}',args.run_id):
+        raise ValueError('Invalid run-id')
+    report=validate(ROOT/'data'/'raw'/'synthetic_runs'/args.run_id)
+    print(json.dumps(report,indent=2))
+
+if __name__=='__main__':
+    main()
+
+

@@ -1,0 +1,3690 @@
+# GEMINI_PART_3A_DASHBOARD_UI.txt (7 files)
+
+=== FILE INDEX ===
+- src/dashboard/app.py
+- src/dashboard/components.py
+- src/dashboard/config.py
+- src/dashboard/data.py
+- src/dashboard/modals.py
+- src/dashboard/styles.py
+- src/dashboard/views.py
+
+======================================================================
+FILE: src/dashboard/app.py
+======================================================================
+import sys
+from pathlib import Path
+import streamlit as st
+
+# Ensure local dashboard directory is in sys.path for robust imports across all runners
+DASHBOARD_DIR = Path(__file__).resolve().parent
+if str(DASHBOARD_DIR) not in sys.path:
+    sys.path.insert(0, str(DASHBOARD_DIR))
+
+# --- Page Configuration ---
+st.set_page_config(
+    page_title="E-commerce Analytics Portal | Enterprise Intelligence",
+    page_icon="⚡",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+# --- Modular Architecture Component Imports ---
+from config import init_session_state, AUTH_TOKEN
+from auth import render_login_screen, render_warp_transition_screen, render_documentation_portal, render_doc_loading_screen
+from views import render_main_dashboard
+
+# --- Initialize Global Session State ---
+init_session_state()
+
+
+# --- Application Controller Entry Point ---
+def main():
+    if st.session_state.get("doc_loading") in ("roadmap", "star_schema", "presentation"):
+        render_doc_loading_screen()
+    elif st.session_state.get("doc_view") in ("roadmap", "star_schema", "presentation"):
+        render_documentation_portal()
+    elif st.session_state.get("logging_in", False):
+        render_warp_transition_screen()
+    elif not st.session_state.authenticated:
+        render_login_screen()
+    else:
+        render_main_dashboard()
+
+
+if __name__ == "__main__":
+    main()
+
+
+======================================================================
+FILE: src/dashboard/components.py
+======================================================================
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+# --- Number Formatting & Plotly Theme Helpers ---
+def format_compact_number(val: float, is_currency: bool = False) -> str:
+    if val is None or np.isnan(val):
+        return "EGP 0" if is_currency else "0"
+    prefix = "EGP " if is_currency else ""
+    abs_val = abs(val)
+    if abs_val >= 1_000_000_000:
+        return f"{prefix}{val / 1_000_000_000:.2f}B"
+    elif abs_val >= 1_000_000:
+        return f"{prefix}{val / 1_000_000:.1f}M"
+    elif abs_val >= 1_000:
+        return f"{prefix}{val / 1_000:.1f}K"
+    else:
+        return f"{prefix}{val:,.0f}" if is_currency else f"{val:,.0f}"
+
+
+def get_plotly_theme():
+    is_light = st.session_state.get("theme", "dark") == "light"
+    font_color = "#0F172A" if is_light else "#FFFFFF"
+    grid_color = "rgba(15, 23, 42, 0.08)" if is_light else "rgba(255, 255, 255, 0.08)"
+    hover_bg = "#FFFFFF" if is_light else "rgba(15, 23, 42, 0.95)"
+    hover_border = "#0284C7" if is_light else "rgba(0, 240, 255, 0.5)"
+    hover_font = "#0F172A" if is_light else "#FFFFFF"
+    weight_val = "bold"
+    return {
+        "paper_bgcolor": "rgba(0,0,0,0)",
+        "plot_bgcolor": "rgba(0,0,0,0)",
+        "font": dict(family="Inter", color=font_color, size=11, weight=weight_val),
+        "font_color": font_color,
+        "gridcolor": grid_color,
+        "grid_color": grid_color,
+        "hover_bg": hover_bg,
+        "hover_font": hover_font,
+        "hoverlabel": dict(
+            bgcolor=hover_bg,
+            bordercolor=hover_border,
+            font=dict(color=hover_font, family="Inter", weight=weight_val)
+        ),
+        "transition": {"duration": 0}
+    }
+
+
+# --- Ultra-Fast Inline SVG Polyline Sparkline Generator (< 0.1ms) ---
+def generate_fast_svg_sparkline(values, color="#00F0FF") -> str:
+    if values is None or len(values) < 2:
+        return ""
+    val_list = [float(v) for v in values if pd.notnull(v)]
+    if len(val_list) < 2:
+        return ""
+    min_val, max_val = min(val_list), max(val_list)
+    rng = (max_val - min_val) if max_val != min_val else 1.0
+    n = len(val_list)
+    points = " ".join([f"{i * (100.0 / (n - 1)):.1f},{26.0 - ((v - min_val) / rng * 22.0):.1f}" for i, v in enumerate(val_list)])
+    return f'<svg width="100%" height="28" viewBox="0 0 100 28" preserveAspectRatio="none" style="overflow:visible;"><polyline fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="{points}" /></svg>'
+
+
+def render_kpi_card_html(title: str, icon: str, value: str, delta_text: str, delta_type: str, subtext: str, spark_values, spark_color: str) -> str:
+    svg_spark = generate_fast_svg_sparkline(spark_values, spark_color)
+    delta_class = f"delta-{delta_type}"
+    return f"""
+    <div class='metric-card-box'>
+        <div class='metric-header'>
+            <span class='metric-title'>{title}</span>
+            <span style='font-size: 1.1rem;'>{icon}</span>
+        </div>
+        <div class='metric-value'>{value}</div>
+        <div class='metric-footer'>
+            <span class='{delta_class}'>{delta_text}</span>
+            <span style='color: #64748B;'>{subtext}</span>
+        </div>
+        <div style='height: 28px; margin-top: 4px; width: 100%;'>
+            {svg_spark}
+        </div>
+    </div>
+    """
+
+
+
+
+# --- Slice Table Renderer for Deep-Dive Modals & Analysis Views ---
+def render_slice_table(df_slice: pd.DataFrame, is_light: bool, height: int = 160):
+    if df_slice is None or df_slice.empty:
+        st.markdown("<p style='color: #64748B; font-size: 0.85rem;'>No data available.</p>", unsafe_allow_html=True)
+        return
+
+    display_df = df_slice.copy()
+    
+    # Format dates and numbers nicely
+    for col in display_df.columns:
+        if pd.api.types.is_datetime64_any_dtype(display_df[col]):
+            display_df[col] = display_df[col].dt.strftime('%Y-%m-%d')
+        elif str(col).lower() in ['revenue', 'gross_revenue', 'rev']:
+            display_df[col] = display_df[col].apply(lambda v: f"EGP {v:,.2f}" if pd.notnull(v) and isinstance(v, (int, float)) else str(v))
+        elif str(col).lower() in ['orders', 'orders_count', 'units', 'items_sold']:
+            display_df[col] = display_df[col].apply(lambda v: f"{int(v):,}" if pd.notnull(v) and isinstance(v, (int, float)) else str(v))
+
+    cols = list(display_df.columns)
+    wrap_class = "slice-table-light" if is_light else "slice-table-dark"
+    header_html = "".join([f"<th>{str(col).replace('_', ' ').title()}</th>" for col in cols])
+    
+    rows_html = []
+    for _, row in display_df.iterrows():
+        cells = "".join([f"<td>{str(row[c])}</td>" for c in cols])
+        rows_html.append(f"<tr>{cells}</tr>")
+    body_html = "".join(rows_html)
+
+    html = f"""
+    <div class="slice-table-container {wrap_class}" style="max-height: {height}px;">
+        <table class="slice-table">
+            <thead><tr>{header_html}</tr></thead>
+            <tbody>{body_html}</tbody>
+        </table>
+    </div>
+    """
+    st.markdown(html, unsafe_allow_html=True)
+
+
+
+
+======================================================================
+FILE: src/dashboard/config.py
+======================================================================
+import base64
+from pathlib import Path
+import streamlit as st
+
+# --- Path & Asset Constants ---
+BASE_DIR = Path(__file__).resolve().parent
+SIGNAL_FILE_PATH = BASE_DIR.parents[1] / "data" / ".pipeline_signal.json"
+ASSETS_DIR = BASE_DIR / "assets"
+LOGIN_BG_PATH = ASSETS_DIR / "login_bg.jpg"
+LOADING_BG_PATH = ASSETS_DIR / "loading_bg.jpg"
+
+# --- Authentication Token & Session Persistence ---
+AUTH_TOKEN = "ecom_auth_session_8f93a1c"
+
+
+# --- Helper: Base64 Asset Loader ---
+@st.cache_data
+def get_asset_base64(path: Path) -> str:
+    if path.exists():
+        return base64.b64encode(path.read_bytes()).decode("utf-8")
+    return ""
+
+
+# --- Session State Initialization ---
+def init_session_state():
+    # Ensure explicit logout always takes precedence over query-param session restore
+    if st.session_state.get("just_logged_out", False):
+        st.session_state.authenticated = False
+        st.session_state.logging_in = False
+        if "session" in st.query_params:
+            del st.query_params["session"]
+    elif st.query_params.get("session") == AUTH_TOKEN and not st.session_state.get("logging_in", False):
+        st.session_state.authenticated = True
+
+    doc_param = st.query_params.get("doc")
+    if doc_param in ("roadmap", "star_schema", "presentation"):
+        st.session_state.doc_view = doc_param
+    elif doc_param == "close":
+        st.session_state.doc_view = None
+        del st.query_params["doc"]
+
+    defaults = {
+        "authenticated": False,
+        "logging_in": False,
+        "just_logged_out": False,
+        "doc_view": None,
+        "selected_run_id": "store_v1",
+        "theme": "dark",
+        "last_signal_mtime": None,
+        "date_preset": "All Time",
+        "selected_dates": None,
+        "selected_categories": None,
+        "selected_statuses": None,
+        "selected_payments": None,
+        "filter_version": 0,
+        "confirm_logout": False,
+        "pending_auto_download": None,
+    }
+    for key, val in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = val
+
+
+======================================================================
+FILE: src/dashboard/data.py
+======================================================================
+import csv
+import os
+import json
+import subprocess
+import sys
+import time
+import urllib.parse
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+
+import pandas as pd
+from dotenv import dotenv_values
+from sqlalchemy import create_engine, text
+import streamlit as st
+
+from config import SIGNAL_FILE_PATH
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+# --- Signal File Helper for Zero-Waste Cache Invalidation ---
+def get_pipeline_signal_mtime() -> float:
+    """Return mtime of .pipeline_signal.json (fast OS stat, zero DB queries)."""
+    try:
+        if SIGNAL_FILE_PATH.exists():
+            return os.path.getmtime(SIGNAL_FILE_PATH)
+    except OSError:
+        pass
+    return 0.0
+
+
+def read_pipeline_signal() -> dict:
+    """Read metadata from .pipeline_signal.json if present."""
+    try:
+        if SIGNAL_FILE_PATH.exists():
+            return json.loads(SIGNAL_FILE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return {}
+
+
+def get_live_db_watermark(run_id: str = "store_v1") -> str:
+    """Fast 1-row DB watermark so Streamlit Cloud & local dashboards detect Airflow/Kafka Neon commits."""
+    try:
+        engine = get_db_engine()
+        with engine.connect() as conn:
+            val = conn.execute(
+                text(
+                    "SELECT coalesce((SELECT max(checked_at_utc)::text FROM warehouse.build_runs WHERE run_id = :run_id), '') "
+                    "|| '|' || (SELECT count(*)::text FROM store.incremental_batches WHERE run_id = :run_id)"
+                ),
+                {"run_id": run_id},
+            ).scalar()
+            return val or ""
+    except Exception:
+        return ""
+
+
+# --- Database Connection & Cached Loader ---
+@st.cache_resource
+def get_db_engine():
+    env_cfg = dotenv_values(PROJECT_ROOT / ".env") if (PROJECT_ROOT / ".env").exists() else {}
+    secret_cfg = {}
+    try:
+        secret_cfg = {k: str(v) for k, v in st.secrets.items() if isinstance(v, (str, int, float))}
+    except Exception:
+        pass
+    cfg = {**env_cfg, **secret_cfg, **os.environ}
+
+    db_url = cfg.get("DATABASE_URL", "").strip()
+    if db_url:
+        if db_url.startswith("postgres://"):
+            db_url = "postgresql+psycopg://" + db_url[len("postgres://"):]
+        elif db_url.startswith("postgresql://"):
+            db_url = "postgresql+psycopg://" + db_url[len("postgresql://"):]
+        return create_engine(
+            db_url,
+            pool_pre_ping=True,
+            connect_args={"connect_timeout": 10},
+        )
+
+    db_host = cfg.get("POSTGRES_HOST", "127.0.0.1")
+    effective_host = "127.0.0.1" if db_host == "localhost" else db_host
+    db_port = cfg.get("POSTGRES_PORT", "5433")
+    db_user = cfg.get("POSTGRES_USER", "ecommerce_user")
+    db_pass = cfg.get("POSTGRES_PASSWORD", "")
+    db_name = cfg.get("POSTGRES_DB", "ecommerce")
+    sslmode = cfg.get("POSTGRES_SSLMODE") or ("disable" if effective_host in ("127.0.0.1", "localhost") else "require")
+
+    safe_pass = urllib.parse.quote_plus(db_pass)
+    database_uri = f"postgresql+psycopg://{db_user}:{safe_pass}@{effective_host}:{db_port}/{db_name}"
+    return create_engine(
+        database_uri,
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": 10, "sslmode": sslmode},
+    )
+
+
+def _is_transient_db_error(err: Exception) -> bool:
+    msg = str(err).lower()
+    return any(
+        token in msg
+        for token in (
+            "recovery mode",
+            "starting up",
+            "the database system is shutting down",
+            "connection refused",
+            "timeout expired",
+        )
+    )
+
+
+def _wait_until_db_ready(engine, max_wait_s: float = 25.0) -> None:
+    """Wait briefly if PostgreSQL is in WAL recovery mode or starting up."""
+    deadline = time.monotonic() + max_wait_s
+    while True:
+        try:
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+            return
+        except Exception as exc:
+            if not _is_transient_db_error(exc) or time.monotonic() >= deadline:
+                return
+            time.sleep(1.5)
+
+
+def ensure_dashboard_summary_tables(run_id: str = "store_v1", force: bool = False) -> None:
+    """Create and populate fast pre-aggregated summary tables for sub-100ms dashboard loads."""
+    engine = get_db_engine()
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS warehouse.dashboard_daily_summary (
+                    run_id text NOT NULL,
+                    date_id integer NOT NULL,
+                    full_date date NOT NULL,
+                    category text NOT NULL,
+                    payment_method text NOT NULL,
+                    order_status text NOT NULL,
+                    orders_count integer NOT NULL,
+                    items_sold integer NOT NULL,
+                    realized_items integer NOT NULL,
+                    gross_revenue numeric(18,2) NOT NULL,
+                    ordered_net_amount numeric(18,2) NOT NULL,
+                    total_discount numeric(18,2) NOT NULL,
+                    avg_item_price numeric(14,2) NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_dash_daily_run ON warehouse.dashboard_daily_summary (run_id, full_date);
+
+                CREATE TABLE IF NOT EXISTS warehouse.dashboard_order_summary (
+                    run_id text NOT NULL,
+                    full_date date NOT NULL,
+                    order_status text NOT NULL,
+                    payment_method text NOT NULL,
+                    orders_count integer NOT NULL,
+                    total_shipping numeric(18,2) NOT NULL,
+                    realized_item_revenue numeric(18,2) NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_dash_order_run ON warehouse.dashboard_order_summary (run_id, full_date);
+
+                CREATE TABLE IF NOT EXISTS warehouse.dashboard_city_summary (
+                    run_id text NOT NULL,
+                    full_date date NOT NULL,
+                    category text NOT NULL,
+                    order_status text NOT NULL,
+                    payment_method text NOT NULL,
+                    city text NOT NULL,
+                    country char(2) NOT NULL,
+                    orders_count integer NOT NULL,
+                    realized_units integer NOT NULL,
+                    realized_revenue numeric(18,2) NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_dash_city_run ON warehouse.dashboard_city_summary (run_id, full_date);
+
+                CREATE TABLE IF NOT EXISTS warehouse.dashboard_sync_meta (
+                    run_id text PRIMARY KEY,
+                    fact_count bigint NOT NULL,
+                    last_max_order_id text,
+                    synced_at_utc timestamptz NOT NULL DEFAULT now()
+                );
+                ALTER TABLE warehouse.dashboard_sync_meta ADD COLUMN IF NOT EXISTS last_max_order_id text;
+            """))
+
+            current_fact_count = conn.execute(
+                text("SELECT count(*) FROM warehouse.fact_sales WHERE run_id = :run_id"),
+                {"run_id": run_id},
+            ).scalar() or 0
+            current_max_order = conn.execute(
+                text("SELECT max(order_id) FROM warehouse.fact_sales WHERE run_id = :run_id"),
+                {"run_id": run_id},
+            ).scalar()
+
+            has_cached = conn.execute(
+                text("SELECT 1 FROM warehouse.dashboard_daily_summary WHERE run_id = :run_id LIMIT 1"),
+                {"run_id": run_id},
+            ).fetchone()
+            meta_row = conn.execute(
+                text("SELECT fact_count, last_max_order_id FROM warehouse.dashboard_sync_meta WHERE run_id = :run_id"),
+                {"run_id": run_id},
+            ).fetchone()
+            synced_count = meta_row[0] if meta_row else None
+            last_max_order = meta_row[1] if meta_row else None
+
+            if not force and has_cached is not None and synced_count == current_fact_count:
+                return
+
+            # Fast <1s incremental summary update when only new orders arrived
+            if (
+                not force
+                and has_cached is not None
+                and synced_count is not None
+                and current_fact_count > synced_count
+                and last_max_order
+            ):
+                affected_dates = [
+                    r[0]
+                    for r in conn.execute(
+                        text("""
+                            SELECT DISTINCT d.full_date
+                            FROM warehouse.fact_sales f
+                            JOIN warehouse.dim_date d ON d.date_key = f.date_key
+                            WHERE f.run_id = :run_id AND f.order_id > :last_oid
+                        """),
+                        {"run_id": run_id, "last_oid": last_max_order},
+                    ).fetchall()
+                ]
+                if affected_dates:
+                    conn.execute(
+                        text("DELETE FROM warehouse.dashboard_daily_summary WHERE run_id = :run_id AND full_date = ANY(:dates)"),
+                        {"run_id": run_id, "dates": affected_dates},
+                    )
+                    conn.execute(text("""
+                        INSERT INTO warehouse.dashboard_daily_summary
+                        SELECT
+                            f.run_id, f.date_key AS date_id, d.full_date, p.category,
+                            COALESCE(pay.payment_method, 'unknown') AS payment_method, f.order_status,
+                            COUNT(DISTINCT f.order_id)::integer AS orders_count,
+                            SUM(f.quantity)::integer AS items_sold,
+                            SUM(f.realized_quantity)::integer AS realized_items,
+                            SUM(f.realized_net_amount) AS gross_revenue,
+                            SUM(f.net_amount) AS ordered_net_amount,
+                            SUM(f.discount_amount) AS total_discount,
+                            AVG(f.unit_price) AS avg_item_price
+                        FROM warehouse.fact_sales f
+                        JOIN warehouse.dim_date d ON d.date_key = f.date_key
+                        JOIN warehouse.dim_product p ON p.run_id = f.run_id AND p.product_key = f.product_key
+                        LEFT JOIN store.payments pay ON pay.run_id = f.run_id AND pay.order_id = f.order_id
+                        WHERE f.run_id = :run_id AND d.full_date = ANY(:dates)
+                        GROUP BY f.run_id, f.date_key, d.full_date, p.category, COALESCE(pay.payment_method, 'unknown'), f.order_status
+                    """), {"run_id": run_id, "dates": affected_dates})
+
+                    conn.execute(
+                        text("DELETE FROM warehouse.dashboard_order_summary WHERE run_id = :run_id AND full_date = ANY(:dates)"),
+                        {"run_id": run_id, "dates": affected_dates},
+                    )
+                    conn.execute(text("""
+                        INSERT INTO warehouse.dashboard_order_summary
+                        SELECT
+                            o.run_id, (o.ordered_at_utc AT TIME ZONE 'UTC')::date AS full_date, o.order_status,
+                            COALESCE(pay.payment_method, 'unknown') AS payment_method,
+                            COUNT(*)::integer AS orders_count,
+                            SUM(o.shipping_amount) AS total_shipping,
+                            SUM(CASE WHEN o.order_status = 'completed' THEN o.net_items_amount ELSE 0 END) AS realized_item_revenue
+                        FROM store.orders o
+                        LEFT JOIN store.payments pay ON pay.run_id = o.run_id AND pay.order_id = o.order_id
+                        WHERE o.run_id = :run_id AND (o.ordered_at_utc AT TIME ZONE 'UTC')::date = ANY(:dates)
+                        GROUP BY o.run_id, (o.ordered_at_utc AT TIME ZONE 'UTC')::date, o.order_status, COALESCE(pay.payment_method, 'unknown')
+                    """), {"run_id": run_id, "dates": affected_dates})
+
+                    conn.execute(
+                        text("DELETE FROM warehouse.dashboard_city_summary WHERE run_id = :run_id AND full_date = ANY(:dates)"),
+                        {"run_id": run_id, "dates": affected_dates},
+                    )
+                    conn.execute(text("""
+                        INSERT INTO warehouse.dashboard_city_summary
+                        SELECT
+                            f.run_id, d.full_date, p.category, f.order_status,
+                            COALESCE(pay.payment_method, 'unknown') AS payment_method, l.city, l.country,
+                            COUNT(DISTINCT f.order_id)::integer AS orders_count,
+                            SUM(f.realized_quantity)::integer AS realized_units,
+                            SUM(f.realized_net_amount) AS realized_revenue
+                        FROM warehouse.fact_sales f
+                        JOIN warehouse.dim_date d ON d.date_key = f.date_key
+                        JOIN warehouse.dim_product p ON p.run_id = f.run_id AND p.product_key = f.product_key
+                        JOIN warehouse.dim_customer c ON c.run_id = f.run_id AND c.customer_key = f.customer_key
+                        JOIN warehouse.dim_location l ON l.location_key = c.location_key
+                        LEFT JOIN store.payments pay ON pay.run_id = f.run_id AND pay.order_id = f.order_id
+                        WHERE f.run_id = :run_id AND d.full_date = ANY(:dates)
+                        GROUP BY f.run_id, d.full_date, p.category, f.order_status, COALESCE(pay.payment_method, 'unknown'), l.city, l.country
+                    """), {"run_id": run_id, "dates": affected_dates})
+
+                    conn.execute(text("""
+                        INSERT INTO warehouse.dashboard_sync_meta (run_id, fact_count, last_max_order_id, synced_at_utc)
+                        VALUES (:run_id, :fact_count, :last_oid, now())
+                        ON CONFLICT (run_id) DO UPDATE SET fact_count = EXCLUDED.fact_count, last_max_order_id = EXCLUDED.last_max_order_id, synced_at_utc = now()
+                    """), {"run_id": run_id, "fact_count": current_fact_count, "last_oid": current_max_order})
+                    return
+
+            fact_cnt = 1 if current_fact_count > 0 else None
+
+            if fact_cnt is not None:
+                conn.execute(text("DELETE FROM warehouse.dashboard_daily_summary WHERE run_id = :run_id"), {"run_id": run_id})
+                conn.execute(text("""
+                    INSERT INTO warehouse.dashboard_daily_summary
+                    SELECT
+                        f.run_id,
+                        f.date_key AS date_id,
+                        d.full_date,
+                        p.category,
+                        COALESCE(pay.payment_method, 'unknown') AS payment_method,
+                        f.order_status,
+                        COUNT(DISTINCT f.order_id)::integer AS orders_count,
+                        SUM(f.quantity)::integer AS items_sold,
+                        SUM(f.realized_quantity)::integer AS realized_items,
+                        SUM(f.realized_net_amount) AS gross_revenue,
+                        SUM(f.net_amount) AS ordered_net_amount,
+                        SUM(f.discount_amount) AS total_discount,
+                        AVG(f.unit_price) AS avg_item_price
+                    FROM warehouse.fact_sales f
+                    JOIN warehouse.dim_date d ON d.date_key = f.date_key
+                    JOIN warehouse.dim_product p ON p.run_id = f.run_id AND p.product_key = f.product_key
+                    LEFT JOIN store.payments pay ON pay.run_id = f.run_id AND pay.order_id = f.order_id
+                    WHERE f.run_id = :run_id
+                    GROUP BY f.run_id, f.date_key, d.full_date, p.category, COALESCE(pay.payment_method, 'unknown'), f.order_status
+                """), {"run_id": run_id})
+
+                conn.execute(text("DELETE FROM warehouse.dashboard_order_summary WHERE run_id = :run_id"), {"run_id": run_id})
+                conn.execute(text("""
+                    INSERT INTO warehouse.dashboard_order_summary
+                    SELECT
+                        o.run_id,
+                        (o.ordered_at_utc AT TIME ZONE 'UTC')::date AS full_date,
+                        o.order_status,
+                        COALESCE(pay.payment_method, 'unknown') AS payment_method,
+                        COUNT(*)::integer AS orders_count,
+                        SUM(o.shipping_amount) AS total_shipping,
+                        SUM(CASE WHEN o.order_status = 'completed' THEN o.net_items_amount ELSE 0 END) AS realized_item_revenue
+                    FROM store.orders o
+                    LEFT JOIN store.payments pay ON pay.run_id = o.run_id AND pay.order_id = o.order_id
+                    WHERE o.run_id = :run_id
+                    GROUP BY o.run_id, (o.ordered_at_utc AT TIME ZONE 'UTC')::date, o.order_status, COALESCE(pay.payment_method, 'unknown')
+                """), {"run_id": run_id})
+
+                conn.execute(text("DELETE FROM warehouse.dashboard_city_summary WHERE run_id = :run_id"), {"run_id": run_id})
+                conn.execute(text("""
+                    INSERT INTO warehouse.dashboard_city_summary
+                    SELECT
+                        f.run_id,
+                        d.full_date,
+                        p.category,
+                        f.order_status,
+                        COALESCE(pay.payment_method, 'unknown') AS payment_method,
+                        l.city,
+                        l.country,
+                        COUNT(DISTINCT f.order_id)::integer AS orders_count,
+                        SUM(f.realized_quantity)::integer AS realized_units,
+                        SUM(f.realized_net_amount) AS realized_revenue
+                    FROM warehouse.fact_sales f
+                    JOIN warehouse.dim_date d ON d.date_key = f.date_key
+                    JOIN warehouse.dim_product p ON p.run_id = f.run_id AND p.product_key = f.product_key
+                    JOIN warehouse.dim_customer c ON c.run_id = f.run_id AND c.customer_key = f.customer_key
+                    JOIN warehouse.dim_location l ON l.location_key = c.location_key
+                    LEFT JOIN store.payments pay ON pay.run_id = f.run_id AND pay.order_id = f.order_id
+                    WHERE f.run_id = :run_id
+                    GROUP BY f.run_id, d.full_date, p.category, f.order_status, COALESCE(pay.payment_method, 'unknown'), l.city, l.country
+                """), {"run_id": run_id})
+                conn.execute(text("""
+                    INSERT INTO warehouse.dashboard_sync_meta (run_id, fact_count, last_max_order_id, synced_at_utc)
+                    VALUES (:run_id, :fact_count, :last_oid, now())
+                    ON CONFLICT (run_id) DO UPDATE SET fact_count = EXCLUDED.fact_count, last_max_order_id = EXCLUDED.last_max_order_id, synced_at_utc = now()
+                """), {"run_id": run_id, "fact_count": current_fact_count, "last_oid": current_max_order})
+    except Exception:
+        pass
+
+
+def ensure_warehouse_populated(run_id: str = "store_v1") -> bool:
+    """Check if warehouse.fact_sales has rows for run_id; auto-initialize staging/store/warehouse if empty."""
+    engine = get_db_engine()
+    _wait_until_db_ready(engine, max_wait_s=25.0)
+    try:
+        with engine.connect() as conn:
+            row = conn.execute(
+                text("SELECT 1 FROM warehouse.fact_sales WHERE run_id = :run_id LIMIT 1"),
+                {"run_id": run_id},
+            ).fetchone()
+            if row is not None:
+                ensure_dashboard_summary_tables(run_id)
+                return True
+    except Exception as exc:
+        if _is_transient_db_error(exc):
+            _wait_until_db_ready(engine, max_wait_s=20.0)
+            try:
+                with engine.connect() as conn:
+                    row = conn.execute(
+                        text("SELECT 1 FROM warehouse.fact_sales WHERE run_id = :run_id LIMIT 1"),
+                        {"run_id": run_id},
+                    ).fetchone()
+                    if row is not None:
+                        ensure_dashboard_summary_tables(run_id)
+                        return True
+            except Exception:
+                pass
+
+    # Auto-populate staging.products if missing or empty
+    try:
+        with engine.begin() as conn:
+            staging_sql = (PROJECT_ROOT / "sql" / "001_products.sql").read_text(encoding="utf-8")
+            conn.execute(text(staging_sql))
+            cnt = conn.execute(text("SELECT count(*) FROM staging.products")).scalar() or 0
+            if cnt == 0:
+                catalog_csv = PROJECT_ROOT / "data" / "product_catalog_full.csv"
+                if catalog_csv.exists():
+                    with catalog_csv.open(encoding="utf-8-sig", newline="") as f:
+                        rows = [
+                            {
+                                "asin": r["asin"],
+                                "product_name": r["product_name"],
+                                "price": Decimal(r["price"]) if r["price"] else None,
+                                "currency": r["currency"] or None,
+                                "price_status": r["price_status"],
+                                "rating": Decimal(r["rating"]) if r["rating"] else None,
+                                "ratings_count": int(r["ratings_count"]) if r["ratings_count"] else None,
+                                "product_url": r["product_url"],
+                                "source_file": "data/product_catalog_full.csv",
+                                "parsed_at_utc": datetime.now(timezone.utc),
+                            }
+                            for r in csv.DictReader(f)
+                        ]
+                    conn.execute(
+                        text(
+                            """
+                            INSERT INTO staging.products
+                                (asin, product_name, price, currency, price_status, rating, ratings_count, product_url, source_file, parsed_at_utc)
+                            VALUES
+                                (:asin, :product_name, :price, :currency, :price_status, :rating, :ratings_count, :product_url, :source_file, :parsed_at_utc)
+                            ON CONFLICT (asin) DO NOTHING
+                            """
+                        ),
+                        rows,
+                    )
+    except Exception as e:
+        st.error(f"Failed to initialize staging.products: {e}")
+        return False
+
+    # Generate raw run files only if not already present on disk
+    raw_manifest = PROJECT_ROOT / "data" / "raw" / "store_runs" / run_id / "manifest.json"
+    try:
+        if not raw_manifest.exists():
+            subprocess.run(
+                [sys.executable, str(PROJECT_ROOT / "src" / "generate" / "generate_store_data.py"), "--run-id", run_id],
+                cwd=PROJECT_ROOT,
+                check=True,
+            )
+        subprocess.run(
+            [sys.executable, str(PROJECT_ROOT / "src" / "load" / "load_store_data.py"), "--run-id", run_id],
+            cwd=PROJECT_ROOT,
+            check=True,
+        )
+        subprocess.run(
+            [sys.executable, str(PROJECT_ROOT / "src" / "warehouse" / "build_warehouse.py"), "--run-id", run_id],
+            cwd=PROJECT_ROOT,
+            check=True,
+        )
+        st.cache_data.clear()
+        return True
+    except Exception as e:
+        st.error(f"Auto-initialization failed while populating warehouse: {e}")
+        return False
+
+
+@st.cache_data
+def get_available_run_ids(signal_timestamp: float) -> list[str]:
+    """List run_ids built in warehouse.build_runs."""
+    engine = get_db_engine()
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text("SELECT run_id FROM warehouse.build_runs ORDER BY checked_at_utc DESC")
+            ).fetchall()
+        return [r[0] for r in rows] or ["store_v1"]
+    except Exception:
+        return ["store_v1"]
+
+
+@st.cache_data
+def load_aggregated_data(signal_timestamp: float, run_id: str = "store_v1") -> pd.DataFrame:
+    """Query pre-aggregated daily star-schema KPIs from fast summary table (<100ms)."""
+    engine = get_db_engine()
+    query = """
+    SELECT
+        date_id,
+        full_date,
+        category,
+        payment_method,
+        order_status,
+        orders_count,
+        items_sold,
+        realized_items,
+        gross_revenue,
+        ordered_net_amount,
+        total_discount,
+        avg_item_price
+    FROM warehouse.dashboard_daily_summary
+    WHERE run_id = :run_id
+    ORDER BY full_date ASC
+    """
+    for attempt in range(2):
+        try:
+            with engine.connect() as conn:
+                df = pd.read_sql_query(text(query), con=conn, params={"run_id": run_id})
+
+            if not df.empty:
+                df["full_date"] = pd.to_datetime(df["full_date"])
+                for col in ("gross_revenue", "ordered_net_amount", "total_discount", "avg_item_price"):
+                    df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+                for col in ("orders_count", "items_sold", "realized_items"):
+                    df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
+                df["total_shipping"] = 0.0  # Shipping is tracked at order grain in load_order_shipping_summary
+                df["day_name"] = df["full_date"].dt.day_name()
+            return df
+        except Exception as e:
+            if attempt == 0 and _is_transient_db_error(e):
+                _wait_until_db_ready(engine, max_wait_s=25.0)
+                continue
+            st.error(f"Failed to query PostgreSQL warehouse: {e}")
+            return pd.DataFrame()
+
+
+@st.cache_data
+def load_order_shipping_summary(signal_timestamp: float, run_id: str = "store_v1") -> pd.DataFrame:
+    """Query order-grain totals from fast summary table."""
+    engine = get_db_engine()
+    query = """
+    SELECT
+        full_date,
+        order_status,
+        payment_method,
+        orders_count,
+        total_shipping,
+        realized_item_revenue
+    FROM warehouse.dashboard_order_summary
+    WHERE run_id = :run_id
+    ORDER BY full_date ASC
+    """
+    try:
+        with engine.connect() as conn:
+            df = pd.read_sql_query(text(query), con=conn, params={"run_id": run_id})
+        if not df.empty:
+            df["full_date"] = pd.to_datetime(df["full_date"])
+            df["total_shipping"] = pd.to_numeric(df["total_shipping"], errors="coerce").fillna(0.0)
+            df["realized_item_revenue"] = pd.to_numeric(df["realized_item_revenue"], errors="coerce").fillna(0.0)
+            df["orders_count"] = pd.to_numeric(df["orders_count"], errors="coerce").fillna(0).astype(int)
+        return df
+    except Exception:
+        return pd.DataFrame()
+
+
+@st.cache_data
+def load_location_summary(
+    signal_timestamp: float,
+    run_id: str = "store_v1",
+    start_date: str | None = None,
+    end_date: str | None = None,
+    categories: tuple[str, ...] | None = None,
+    statuses: tuple[str, ...] | None = None,
+    payments: tuple[str, ...] | None = None,
+) -> pd.DataFrame:
+    """Query top cities by realized revenue from fast city summary table, respecting global filters."""
+    engine = get_db_engine()
+    clauses = ["run_id = :run_id"]
+    params: dict = {"run_id": run_id}
+    if start_date:
+        clauses.append("full_date >= :start_date")
+        params["start_date"] = start_date
+    if end_date:
+        clauses.append("full_date <= :end_date")
+        params["end_date"] = end_date
+    if categories:
+        clauses.append("category = ANY(:categories)")
+        params["categories"] = list(categories)
+    if statuses:
+        clauses.append("order_status = ANY(:statuses)")
+        params["statuses"] = list(statuses)
+    if payments:
+        clauses.append("payment_method = ANY(:payments)")
+        params["payments"] = list(payments)
+
+    where_sql = " AND ".join(clauses)
+    query = f"""
+    SELECT
+        city,
+        country,
+        SUM(orders_count) AS orders_count,
+        SUM(realized_units) AS realized_units,
+        SUM(realized_revenue) AS realized_revenue
+    FROM warehouse.dashboard_city_summary
+    WHERE {where_sql}
+    GROUP BY city, country
+    ORDER BY realized_revenue DESC
+    LIMIT 15
+    """
+    try:
+        with engine.connect() as conn:
+            df = pd.read_sql_query(text(query), con=conn, params=params)
+        if not df.empty:
+            df["realized_revenue"] = pd.to_numeric(df["realized_revenue"], errors="coerce").fillna(0.0)
+            df["orders_count"] = pd.to_numeric(df["orders_count"], errors="coerce").fillna(0).astype(int)
+            df["realized_units"] = pd.to_numeric(df["realized_units"], errors="coerce").fillna(0).astype(int)
+        return df
+    except Exception:
+        return pd.DataFrame()
+
+
+@st.cache_data
+def load_incremental_batches(signal_timestamp: float, run_id: str = "store_v1") -> pd.DataFrame:
+    """Query recent Airflow/Kafka incremental batches from store.incremental_batches."""
+    engine = get_db_engine()
+    query = """
+    SELECT
+        batch_id,
+        CASE
+            WHEN lower(batch_id) LIKE '%kafka%' THEN '⚡ Kafka Stream'
+            ELSE '🌀 Airflow Incremental'
+        END AS source_pipeline,
+        'committed' AS status,
+        counts_after->>'orders' AS total_orders,
+        counts_after->>'order_items' AS total_lines,
+        watermark_after,
+        loaded_at_utc
+    FROM store.incremental_batches
+    WHERE run_id = :run_id
+    ORDER BY loaded_at_utc DESC
+    LIMIT 25
+    """
+    try:
+        with engine.connect() as conn:
+            return pd.read_sql_query(text(query), con=conn, params={"run_id": run_id})
+    except Exception:
+        return pd.DataFrame()
+
+
+@st.cache_data
+def get_pipeline_metadata(signal_timestamp: float, run_id: str = "store_v1"):
+    """Fetch latest warehouse build & batch metadata."""
+    engine = get_db_engine()
+    try:
+        with engine.connect() as conn:
+            res = conn.execute(
+                text(
+                    """
+                    SELECT
+                        b.checked_at_utc,
+                        b.model_version,
+                        (SELECT count(*) FROM warehouse.fact_sales f WHERE f.run_id = :run_id) AS fact_rows,
+                        (SELECT count(*) FROM store.incremental_batches ib WHERE ib.run_id = :run_id) AS batch_count
+                    FROM warehouse.build_runs b
+                    WHERE b.run_id = :run_id
+                    """
+                ),
+                {"run_id": run_id},
+            ).fetchone()
+            if res:
+                return {
+                    "last_sync": res[0],
+                    "model_version": res[1],
+                    "status": "SYNCHRONIZED",
+                    "records_processed": int(res[2] or 0),
+                    "batch_count": int(res[3] or 0),
+                }
+    except Exception:
+        pass
+    sig = read_pipeline_signal()
+    return {
+        "last_sync": datetime.now(timezone.utc),
+        "status": sig.get("status", "ACTIVE").upper(),
+        "records_processed": sig.get("fact_rows", 0),
+        "batch_count": 0,
+    }
+
+
+def format_time_ago(dt) -> str:
+    if dt is None:
+        return "Active"
+    now = datetime.now(dt.tzinfo) if dt.tzinfo else datetime.utcnow()
+    diff = now - dt
+    seconds = max(0, int(diff.total_seconds()))
+    if seconds < 60:
+        return f"{seconds}s ago"
+    elif seconds < 3600:
+        return f"{seconds // 60}m ago"
+    elif seconds < 86400:
+        return f"{seconds // 3600}h ago"
+    return f"{diff.days}d ago"
+
+
+@st.cache_resource
+def get_cached_warehouse_tables():
+    """Return summary snapshots of warehouse tables for fast Excel export."""
+    engine = get_db_engine()
+    tables = {}
+    queries = {
+        "dim_product": "SELECT product_key, run_id, asin, product_name, category, simulation_anchor_price FROM warehouse.dim_product LIMIT 5000",
+        "dim_location": "SELECT location_key, city, country FROM warehouse.dim_location LIMIT 5000",
+        "dim_date": "SELECT date_key, full_date, calendar_year, month_number, month_name FROM warehouse.dim_date ORDER BY date_key LIMIT 5000",
+        "fact_sales_sample": "SELECT run_id, order_id, line_number, product_key, customer_key, date_key, order_status, quantity, realized_net_amount FROM warehouse.fact_sales LIMIT 10000",
+    }
+    try:
+        with engine.connect() as conn:
+            for name, q in queries.items():
+                df_t = pd.read_sql_query(text(q), con=conn)
+                tables[name] = (df_t.columns.tolist(), df_t.values.tolist())
+    except Exception:
+        pass
+    return tables
+
+
+======================================================================
+FILE: src/dashboard/modals.py
+======================================================================
+import base64
+from datetime import datetime
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import streamlit as st
+import streamlit.components.v1 as components
+
+from components import render_slice_table, get_plotly_theme
+from exports import generate_excel_report, generate_pdf_report, get_precached_report
+
+
+def render_export_loading_card(format_name: str, is_light: bool = False) -> str:
+    title_color = "#0369A1" if is_light else "#00F0FF"
+    subtitle = (
+        "Compiling Star Schema dimensions, formulas & dynamic charts..."
+        if format_name == "Excel"
+        else "Rendering vector charts, KPI telemetry & executive layout..."
+    )
+
+    return f"""
+    <div class="prep-export-container">
+        <div class="prep-cart-orbit">
+            <div class="prep-pulse-aura"></div>
+            <div class="prep-cart-bounce">🛒</div>
+        </div>
+        <div class="prep-status-title" style="color: {title_color};">
+            Generating Executive {format_name} Report...
+        </div>
+        <div class="prep-status-sub">
+            {subtitle}
+        </div>
+        <div class="prep-bar-track">
+            <div class="prep-bar-shimmer"></div>
+        </div>
+    </div>
+    """
+
+
+# --- Modal Dialog for Format Selection with Baseline-Aligned Action Buttons ---
+@st.dialog("📥 Executive Analytics Report Export", width="large")
+def export_report_modal(df: pd.DataFrame, is_full_slice: bool = False):
+    is_light = st.session_state.get("theme", "dark") == "light"
+
+    st.markdown("""
+    <p style='color: #64748B; font-size: 0.92rem; margin-bottom: 1.25rem; line-height: 1.5;'>
+        Select your preferred export format below. Your report is pre-compiled in the background for zero-latency download.
+    </p>
+    """, unsafe_allow_html=True)
+
+    c1, c2 = st.columns(2)
+
+    with c1:
+        st.markdown("""
+        <div class="export-card-box">
+            <div class="export-card-title">📊 Excel Dashboard (.xlsx)</div>
+            <div class="export-card-desc">Interactive multi-tab workbook with Star Schema models and native AutoFilter controls.</div>
+            <ul class="export-badge-list">
+                <li class="export-badge-item"><span class="badge-icon">⚡</span><span>4 Native Dynamic Visual Charts</span></li>
+                <li class="export-badge-item"><span class="badge-icon">☑️</span><span>AutoFilter & Slicer Controls</span></li>
+                <li class="export-badge-item"><span class="badge-icon">💎</span><span>4 Star Schema Dimension Sheets</span></li>
+            </ul>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with c2:
+        st.markdown("""
+        <div class="export-card-box">
+            <div class="export-card-title">📄 Executive Report (.pdf)</div>
+            <div class="export-card-desc">Print-ready executive summary with high-resolution vector visuals and KPI telemetry.</div>
+            <ul class="export-badge-list">
+                <li class="export-badge-item"><span class="badge-icon">📑</span><span>C-Suite Presentation Layout</span></li>
+                <li class="export-badge-item"><span class="badge-icon">📈</span><span>High-DPI Vector Chart Visuals</span></li>
+                <li class="export-badge-item"><span class="badge-icon">🛡️</span><span>Audited Star Schema Telemetry</span></li>
+            </ul>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
+
+    # Dedicated Button Row: Instant Generation & Guaranteed Direct Download
+    export_cycle = st.session_state.get('export_cycle', 0)
+    b1, b2 = st.columns(2)
+    with b1:
+        gen_excel_clicked = st.button("⚡ Generate Excel", key=f"btn_trigger_gen_excel_{export_cycle}", type="primary", width="stretch")
+    with b2:
+        gen_pdf_clicked = st.button("⚡ Generate PDF", key=f"btn_trigger_gen_pdf_{export_cycle}", type="primary", width="stretch")
+
+    feedback_slot = st.empty()
+
+    if gen_excel_clicked:
+        loading_slot = st.empty()
+        loading_slot.markdown(render_export_loading_card("Excel", is_light), unsafe_allow_html=True)
+        try:
+            # Check precached background report first (instant 0s)
+            precached = get_precached_report("excel") if is_full_slice else None
+            if precached is not None:
+                file_bytes = precached
+            else:
+                file_bytes = generate_excel_report(df)
+
+            file_name = f"sales_dashboard_excel_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.xlsx"
+            mime_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+            loading_slot.empty()
+            st.toast(f"✅ {file_name} compiled! Ready to download.", icon="🎉")
+            with feedback_slot.container():
+                st.success(f"🎉 **{file_name}** is ready ({len(file_bytes) / 1024:.1f} KB)! Click below to download:")
+                st.download_button(
+                    label="📥 Save Excel File (.xlsx)",
+                    data=file_bytes,
+                    file_name=file_name,
+                    mime=mime_type,
+                    type="primary",
+                    width="stretch",
+                    key=f"btn_dl_excel_{export_cycle}"
+                )
+        except Exception as e:
+            loading_slot.empty()
+            err_msg = str(e)[:90]
+            st.toast(f"❌ Excel export failed: {err_msg}", icon="⚠️")
+            with feedback_slot.container():
+                st.error(f"⚠️ Failed to generate Excel report: {str(e)}")
+
+    elif gen_pdf_clicked:
+        loading_slot = st.empty()
+        loading_slot.markdown(render_export_loading_card("PDF", is_light), unsafe_allow_html=True)
+        try:
+            # Check precached background report first (instant 0s)
+            precached = get_precached_report("pdf") if is_full_slice else None
+            if precached is not None:
+                file_bytes = precached
+            else:
+                file_bytes = generate_pdf_report(df)
+
+            file_name = f"ecommerce_executive_report_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.pdf"
+            mime_type = "application/pdf"
+
+            loading_slot.empty()
+            st.toast(f"✅ {file_name} compiled! Ready to download.", icon="🎉")
+            with feedback_slot.container():
+                st.success(f"🎉 **{file_name}** is ready ({len(file_bytes) / 1024:.1f} KB)! Click below to download:")
+                st.download_button(
+                    label="📥 Save PDF File (.pdf)",
+                    data=file_bytes,
+                    file_name=file_name,
+                    mime=mime_type,
+                    type="primary",
+                    width="stretch",
+                    key=f"btn_dl_pdf_{export_cycle}"
+                )
+        except Exception as e:
+            loading_slot.empty()
+            err_msg = str(e)[:90]
+            st.toast(f"❌ PDF export failed: {err_msg}", icon="⚠️")
+            with feedback_slot.container():
+                st.error(f"⚠️ Failed to generate PDF report: {str(e)}")
+
+
+# --- Modal Dialog for Logout Confirmation ---
+@st.dialog("⚠️ Confirm Sign Out")
+def confirm_logout_dialog():
+    st.markdown("""
+    <p style='color: #64748B; font-size: 0.95rem; margin-bottom: 1.2rem; line-height: 1.5;'>
+        Are you sure you want to end your executive session and log out of the E-commerce Analytics Portal?
+    </p>
+    """, unsafe_allow_html=True)
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("Cancel", width="stretch", key="btn_cancel_logout"):
+            st.rerun()
+    with c2:
+        if st.button("Confirm Logout", width="stretch", type="primary", key="btn_confirm_logout"):
+            st.session_state.authenticated = False
+            st.session_state.logging_in = False
+            st.session_state.just_logged_out = True
+            st.session_state.doc_view = None
+            st.session_state.raw_df = None
+            st.session_state.order_df = None
+            st.query_params.clear()
+            st.rerun()
+
+
+
+
+# --- Deep-Dive Modal Architecture (Split Panes) ---
+@st.dialog("🔍 Deep-Dive Analytics Inspection", width="large")
+def chart_deep_dive_modal(chart_id: str, df: pd.DataFrame):
+    is_light = st.session_state.get("theme", "dark") == "light"
+    if is_light:
+        st.markdown("""
+        <style>
+        /* Scoped Deep Dive Modal Styling for Light Theme */
+        div[data-testid="stDialog"] > div,
+        div[data-testid="stDialog"] [role="dialog"],
+        div[data-testid="stDialog"] [role="dialog"] > div,
+        div[role="dialog"] {
+            background-color: #FFFFFF !important;
+            background: #FFFFFF !important;
+            color: #0F172A !important;
+            border: 1px solid #CBD5E1 !important;
+            border-radius: 16px !important;
+            box-shadow: 0 25px 50px -12px rgba(15, 23, 42, 0.25) !important;
+        }
+        div[data-testid="stDialog"] h2,
+        div[data-testid="stDialog"] [role="dialog"] h2,
+        div[data-testid="stDialog"] [role="dialog"] > div:first-child,
+        div[data-testid="stDialog"] [role="dialog"] header {
+            color: #0F172A !important;
+            -webkit-text-fill-color: #0F172A !important;
+            font-family: 'Orbitron', sans-serif !important;
+            font-weight: 800 !important;
+        }
+        div[data-testid="stDialog"] button[aria-label="Close"],
+        div[data-testid="stDialog"] button[aria-label="Close"] svg,
+        div[data-testid="stDialog"] button[aria-label="Close"] svg path {
+            color: #0F172A !important;
+            stroke: #0F172A !important;
+            fill: none !important;
+        }
+        div[data-testid="stDialog"] button[aria-label="Close"]:hover {
+            background-color: #F1F5F9 !important;
+            border-radius: 6px !important;
+        }
+        div[data-testid="stDialog"] [role="dialog"] p,
+        div[data-testid="stDialog"] [role="dialog"] span,
+        div[data-testid="stDialog"] [role="dialog"] label,
+        div[data-testid="stDialog"] [role="dialog"] div {
+            color: #0F172A !important;
+        }
+        div[data-testid="stDialog"] [data-testid="stRadio"] label,
+        div[data-testid="stDialog"] [data-testid="stRadio"] label p,
+        div[data-testid="stDialog"] [data-testid="stRadio"] label span {
+            color: #0F172A !important;
+            -webkit-text-fill-color: #0F172A !important;
+            font-weight: 700 !important;
+        }
+        div[data-testid="stDialog"] [data-testid="stRadio"] div[role="radiogroup"] > label > div:first-child {
+            border-color: #94A3B8 !important;
+            background-color: #FFFFFF !important;
+        }
+        div[data-testid="stDialog"] [data-testid="stRadio"] div[role="radiogroup"] > label[data-checked="true"] > div:first-child {
+            border-color: #0284C7 !important;
+            background-color: #0284C7 !important;
+        }
+        div[data-testid="stDialog"] [data-testid="stMultiSelect"] > div,
+        div[data-testid="stDialog"] [data-testid="stMultiSelectTagsContainer"] {
+            background-color: #FFFFFF !important;
+            border: 1px solid #CBD5E1 !important;
+            border-radius: 8px !important;
+        }
+        div[data-testid="stDialog"] [data-tag],
+        div[data-testid="stDialog"] span[data-tag] {
+            background-color: #F1F5F9 !important;
+            border: 1px solid #CBD5E1 !important;
+            color: #0F172A !important;
+            font-weight: 700 !important;
+        }
+        div[data-testid="stDialog"] [data-tag] span {
+            color: #0F172A !important;
+            -webkit-text-fill-color: #0F172A !important;
+            font-weight: 700 !important;
+        }
+        div[data-testid="stDialog"] .stDownloadButton button {
+            background: linear-gradient(135deg, #0284C7 0%, #0369A1 100%) !important;
+            background-color: #0284C7 !important;
+            color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
+            border: none !important;
+            border-radius: 8px !important;
+            font-weight: 700 !important;
+            box-shadow: 0 4px 12px rgba(2, 132, 199, 0.25) !important;
+        }
+        div[data-testid="stDialog"] .stDownloadButton button:hover {
+            background: linear-gradient(135deg, #0369A1 0%, #075985 100%) !important;
+        }
+        div[data-testid="stDialog"] .stDownloadButton button p,
+        div[data-testid="stDialog"] .stDownloadButton button span {
+            color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
+        }
+        /* Ensure Plotly Text is Dark and Bold in Light Mode */
+        div[data-testid="stDialog"] .js-plotly-plot .xtick text,
+        div[data-testid="stDialog"] .js-plotly-plot .ytick text,
+        div[data-testid="stDialog"] .js-plotly-plot .y2tick text,
+        div[data-testid="stDialog"] .js-plotly-plot .legendtext,
+        div[data-testid="stDialog"] .js-plotly-plot .g-xtitle text,
+        div[data-testid="stDialog"] .js-plotly-plot .g-ytitle text,
+        div[data-testid="stDialog"] .js-plotly-plot .g-y2title text {
+            fill: #0F172A !important;
+            color: #0F172A !important;
+            font-weight: 700 !important;
+        }
+        </style>
+        """, unsafe_allow_html=True)
+
+    pt = get_plotly_theme()
+    axis_font_color = "#0F172A" if is_light else "#FFFFFF"
+    axis_tick_font = dict(family="Inter", size=11, color=axis_font_color, weight="bold")
+    legend_font = dict(family="Inter", size=11, color=axis_font_color, weight="bold")
+
+    left_pane, right_pane = st.columns([3, 7])
+
+    controls_title_color = "#0F172A" if is_light else "#00F0FF"
+    snapshot_color = "#0F172A" if is_light else "#94A3B8"
+
+    with left_pane:
+        st.markdown(f"<h4 style='font-family: Orbitron; font-size: 1rem; color: {controls_title_color}; margin-bottom: 0.5rem; font-weight: 800;'>⚡ Slice Controls</h4>", unsafe_allow_html=True)
+
+        if chart_id == "top_cities":
+            city_metric_choice = st.radio(
+                "City Metric",
+                options=["Realized Revenue (EGP)", "Orders Count (#)", "Realized Units (#)"],
+                index=0,
+                key="dd_city_metric"
+            )
+            city_metric_map = {
+                "Realized Revenue (EGP)": ("realized_revenue", "Revenue", "EGP ", ",.2f"),
+                "Orders Count (#)": ("orders_count", "Orders", "", ","),
+                "Realized Units (#)": ("realized_units", "Units", "", ","),
+            }
+            c_col, c_label, c_prefix, c_fmt = city_metric_map[city_metric_choice]
+            all_cities = sorted(df['city'].dropna().unique().tolist()) if (df is not None and not df.empty and 'city' in df.columns) else []
+            top_n_choice = st.radio(
+                "Top Cities Shown",
+                options=[5, 10, 15],
+                index=1,
+                horizontal=True,
+                key="dd_city_top_n"
+            )
+            selected_cities = st.multiselect(
+                "Filter Cities",
+                options=all_cities,
+                default=all_cities,
+                key="dd_city_filter"
+            )
+            city_slice = df[df['city'].isin(selected_cities)].copy() if (all_cities and selected_cities) else (df.copy() if df is not None else pd.DataFrame())
+            if not city_slice.empty:
+                city_slice = city_slice.sort_values(c_col, ascending=False).head(top_n_choice)
+
+            st.markdown("<br>", unsafe_allow_html=True)
+            st.download_button(
+                label="📥 Export Slice (CSV)",
+                data=city_slice.to_csv(index=False).encode('utf-8'),
+                file_name=f"deep_dive_{chart_id}_{datetime.utcnow().strftime('%Y%m%d_%H%M')}.csv",
+                mime="text/csv",
+                width="stretch",
+                key=f"btn_dl_csv_{chart_id}"
+            )
+
+        elif chart_id == "batch_ledger":
+            from data import get_pipeline_signal_mtime, get_live_db_watermark, load_incremental_batches, get_pipeline_metadata
+            run_id = st.session_state.get("selected_run_id", "store_v1")
+            sig = f"{get_pipeline_signal_mtime()}|{get_live_db_watermark(run_id)}"
+            b_df = load_incremental_batches(sig, run_id=run_id)
+            b_meta = get_pipeline_metadata(sig, run_id=run_id)
+
+            source_filter = st.radio(
+                "Pipeline Source",
+                options=["All Sources", "Airflow", "Kafka"],
+                index=0,
+                key="dd_batch_source"
+            )
+            if b_df is not None and not b_df.empty and 'source_pipeline' in b_df.columns:
+                if source_filter == "Kafka":
+                    batch_slice = b_df[b_df['source_pipeline'].str.contains('Kafka', case=False, na=False)].copy()
+                elif source_filter == "Airflow":
+                    batch_slice = b_df[~b_df['source_pipeline'].str.contains('Kafka', case=False, na=False)].copy()
+                else:
+                    batch_slice = b_df.copy()
+            else:
+                batch_slice = b_df.copy() if b_df is not None else pd.DataFrame()
+
+            st.markdown("<br>", unsafe_allow_html=True)
+            st.download_button(
+                label="📥 Export Slice (CSV)",
+                data=batch_slice.to_csv(index=False).encode('utf-8'),
+                file_name=f"deep_dive_{chart_id}_{datetime.utcnow().strftime('%Y%m%d_%H%M')}.csv",
+                mime="text/csv",
+                width="stretch",
+                key=f"btn_dl_csv_{chart_id}"
+            )
+
+        else:
+            default_metric_idx = 1 if chart_id in ("order_status", "payment_method") else 0
+            metric_radio_label = "Breakdown Metric" if chart_id in ("order_status", "payment_method") else "Primary Metric"
+            metric_choice = st.radio(
+                metric_radio_label,
+                options=["Revenue ($)", "Orders Count (#)", "Units Sold (#)"],
+                index=default_metric_idx,
+                key=f"dd_metric_{chart_id}"
+            )
+            metric_map = {
+                "Revenue ($)": ("gross_revenue", "Revenue", "$", ",.2f"),
+                "Orders Count (#)": ("orders_count", "Orders", "", ","),
+                "Units Sold (#)": ("items_sold", "Units", "", ",")
+            }
+            metric_col, metric_label, metric_prefix, metric_fmt = metric_map[metric_choice]
+
+            cats = sorted(df['category'].dropna().unique().tolist())
+            selected_modal_cats = st.multiselect(
+                "Filter Categories",
+                options=cats,
+                default=cats[:min(len(cats), 6)],
+                key=f"dd_cats_{chart_id}"
+            )
+
+            modal_slice = df[df['category'].isin(selected_modal_cats)] if selected_modal_cats else df
+
+            st.markdown("<br>", unsafe_allow_html=True)
+            csv_data = modal_slice.to_csv(index=False).encode('utf-8')
+            st.download_button(
+                label="📥 Export Slice (CSV)",
+                data=csv_data,
+                file_name=f"deep_dive_{chart_id}_{datetime.utcnow().strftime('%Y%m%d_%H%M')}.csv",
+                mime="text/csv",
+                width="stretch",
+                key=f"btn_dl_csv_{chart_id}"
+            )
+
+    with right_pane:
+        if chart_id == "daily_trend":
+            trend_title_color = "#0F172A" if is_light else "#38BDF8"
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {trend_title_color}; font-weight: 800;'>📈 Daily {metric_label} Trajectory</h3>", unsafe_allow_html=True)
+            daily = modal_slice.groupby(modal_slice['full_date'].dt.floor('D')).agg(
+                Revenue=('gross_revenue', 'sum'),
+                Orders=('orders_count', 'sum'),
+                Units=('items_sold', 'sum')
+            ).reset_index()
+
+            line_color = '#0284C7' if is_light else '#00F0FF'
+            fill_color = 'rgba(2, 132, 199, 0.12)' if is_light else 'rgba(0, 240, 255, 0.1)'
+            sec_color = '#7C3AED' if is_light else '#A855F7'
+            sec_label = 'Revenue ($)' if metric_label == 'Orders' else 'Orders'
+            sec_col = 'Revenue' if metric_label == 'Orders' else 'Orders'
+            sec_prefix = '$' if sec_col == 'Revenue' else ''
+            sec_fmt = ',.2f' if sec_col == 'Revenue' else ','
+
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(
+                x=daily['full_date'], y=daily[metric_label],
+                name=f"{metric_label} ({metric_prefix.strip() or '#'})", mode='lines',
+                line=dict(color=line_color, width=3, shape='spline'),
+                fill='tozeroy', fillcolor=fill_color,
+                hovertemplate=f"<b>%{{x}}</b><br><span style='color:{line_color};'>● {metric_label}:</span> {metric_prefix}%{{y:{metric_fmt}}}<extra></extra>"
+            ))
+            fig.add_trace(go.Scatter(
+                x=daily['full_date'], y=daily[sec_col],
+                name=sec_label, mode='lines', yaxis='y2',
+                line=dict(color=sec_color, width=2.5, shape='spline'),
+                hovertemplate=f"<b>%{{x}}</b><br><span style='color:{sec_color};'>● {sec_col}:</span> {sec_prefix}%{{y:{sec_fmt}}}<extra></extra>"
+            ))
+            fig.update_layout(
+                paper_bgcolor=pt['paper_bgcolor'], plot_bgcolor=pt['plot_bgcolor'],
+                font=dict(family='Inter', color=axis_font_color, weight="bold" if is_light else "normal"),
+                transition=pt['transition'],
+                xaxis=dict(showgrid=True, gridcolor=pt['grid_color'], tickfont=axis_tick_font, automargin=True),
+                yaxis=dict(showgrid=True, gridcolor=pt['grid_color'], tickprefix=metric_prefix, title=dict(text=metric_label, font=dict(color=line_color, size=12, family="Inter", weight="bold")), tickfont=axis_tick_font, automargin=True),
+                yaxis2=dict(
+                    overlaying='y', side='right', showgrid=False, tickprefix=sec_prefix,
+                    title=dict(text=sec_col, font=dict(color=sec_color, size=12, family="Inter", weight="bold")),
+                    tickfont=dict(color=sec_color, size=11, family="Inter", weight="bold" if is_light else "normal"),
+                    automargin=True
+                ),
+                legend=dict(
+                    orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1,
+                    font=legend_font,
+                    bgcolor="rgba(255, 255, 255, 0.9)" if is_light else "rgba(15, 23, 42, 0.85)",
+                    bordercolor="#CBD5E1" if is_light else "rgba(0, 240, 255, 0.2)",
+                    borderwidth=1
+                ),
+                hoverlabel=dict(bgcolor=pt['hover_bg'], bordercolor="rgba(2, 132, 199, 0.5)" if is_light else "rgba(0, 240, 255, 0.5)", font=dict(color=pt['hover_font'])),
+                margin=dict(l=95, r=85, t=35, b=65), height=380
+            )
+            st.plotly_chart(fig, width="stretch", theme=None, config={"displayModeBar": False, "staticPlot": False})
+
+            st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 6px; font-weight: 700;'>Active Slice Snapshot:</p>", unsafe_allow_html=True)
+            render_slice_table(daily.tail(15), is_light, height=160)
+
+        elif chart_id == "category_perf":
+            cat_title_color = "#0F172A" if is_light else "#7928CA"
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {cat_title_color}; font-weight: 800;'>🏆 Category Performance & Volume Share ({metric_label})</h3>", unsafe_allow_html=True)
+            cat_data = modal_slice.groupby('category').agg(
+                Revenue=('gross_revenue', 'sum'),
+                Units=('items_sold', 'sum'),
+                Orders=('orders_count', 'sum')
+            ).sort_values(by=metric_label, ascending=True).reset_index()
+
+            cat_colorscale = [[0, '#0284C7'], [0.5, '#0369A1'], [1, '#0F172A']] if is_light else [[0, '#7928CA'], [0.5, '#00B4D8'], [1, '#00F0FF']]
+            fig = go.Figure(go.Bar(
+                x=cat_data[metric_label],
+                y=cat_data['category'],
+                orientation='h',
+                marker=dict(
+                    color=cat_data[metric_label],
+                    colorscale=cat_colorscale,
+                    line=dict(color='rgba(2, 132, 199, 0.6)' if is_light else 'rgba(0, 240, 255, 0.4)', width=1)
+                ),
+                hovertemplate=f"<b>%{{y}}</b><br>{metric_label}: {metric_prefix}%{{x:{metric_fmt}}}<extra></extra>"
+            ))
+            fig.update_layout(
+                paper_bgcolor=pt['paper_bgcolor'], plot_bgcolor=pt['plot_bgcolor'],
+                font=dict(family='Inter', color=axis_font_color, weight="bold"),
+                transition=pt['transition'],
+                xaxis=dict(showgrid=True, gridcolor=pt['grid_color'], tickprefix=metric_prefix, tickfont=axis_tick_font, automargin=True),
+                yaxis=dict(showgrid=False, tickfont=axis_tick_font, automargin=True),
+                hoverlabel=dict(bgcolor=pt['hover_bg'], bordercolor="rgba(2, 132, 199, 0.5)" if is_light else "rgba(0, 240, 255, 0.5)", font=dict(color=pt['hover_font'])),
+                margin=dict(l=195, r=45, t=30, b=60), height=380
+            )
+            st.plotly_chart(fig, width="stretch", theme=None, config={"displayModeBar": False, "staticPlot": False})
+            st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 6px; font-weight: 700;'>Active Slice Snapshot:</p>", unsafe_allow_html=True)
+            render_slice_table(cat_data, is_light, height=160)
+
+        elif chart_id == "order_status":
+            st_title_color = "#0F172A" if is_light else "#38BDF8"
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {st_title_color}; font-weight: 800;'>📦 Fulfillment & Cancellation Breakdown ({metric_label})</h3>", unsafe_allow_html=True)
+            status_df = modal_slice.groupby('order_status').agg(
+                Revenue=('gross_revenue', 'sum'),
+                Orders=('orders_count', 'sum'),
+                Units=('items_sold', 'sum')
+            ).sort_values(by=metric_label, ascending=False).reset_index()
+            status_colors = {'Delivered': '#10B981', 'completed': '#10B981', 'Cancelled': '#EF4444', 'cancelled': '#EF4444', 'Returned': '#F59E0B', 'payment_failed': '#F59E0B'}
+
+            fig = go.Figure(go.Pie(
+                labels=status_df['order_status'],
+                values=status_df[metric_label],
+                hole=0.6,
+                marker=dict(colors=[status_colors.get(s, '#0284C7' if is_light else '#38BDF8') for s in status_df['order_status']]),
+                textinfo='label+percent',
+                textfont=dict(color="#0F172A" if is_light else "#FFFFFF", family="Inter", size=12, weight="bold"),
+                hovertemplate=f"<b>%{{label}}</b><br>{metric_label}: {metric_prefix}%{{value:{metric_fmt}}} (%{{percent}})<extra></extra>"
+            ))
+            fig.update_layout(
+                paper_bgcolor=pt['paper_bgcolor'], plot_bgcolor=pt['plot_bgcolor'],
+                font=dict(family='Inter', color=axis_font_color, weight="bold"),
+                transition=pt['transition'],
+                legend=dict(
+                    orientation="h", yanchor="bottom", y=-0.15, xanchor="center", x=0.5,
+                    font=legend_font,
+                    bgcolor="rgba(255, 255, 255, 0.9)" if is_light else "rgba(15, 23, 42, 0.85)",
+                    bordercolor="#CBD5E1" if is_light else "rgba(0, 240, 255, 0.2)",
+                    borderwidth=1
+                ),
+                margin=dict(l=35, r=35, t=25, b=55), height=380
+            )
+            st.plotly_chart(fig, width="stretch", theme=None, config={"displayModeBar": False, "staticPlot": False})
+            st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 6px; font-weight: 700;'>Active Slice Snapshot:</p>", unsafe_allow_html=True)
+            render_slice_table(status_df, is_light, height=160)
+
+        elif chart_id == "payment_method":
+            pay_title_color = "#0F172A" if is_light else "#EC4899"
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {pay_title_color}; font-weight: 800;'>💳 Payment Gateway Distribution ({metric_label})</h3>", unsafe_allow_html=True)
+            pay_df = modal_slice.groupby('payment_method').agg(
+                Revenue=('gross_revenue', 'sum'),
+                Orders=('orders_count', 'sum'),
+                Units=('items_sold', 'sum')
+            ).sort_values(by=metric_label, ascending=False).reset_index()
+            pie_palette = ['#0284C7', '#4338CA', '#06B6D4', '#DB2777', '#10B981'] if is_light else ['#00F0FF', '#7928CA', '#38BDF8', '#EC4899', '#10B981']
+            fig_pay = go.Figure(go.Pie(
+                labels=pay_df['payment_method'],
+                values=pay_df[metric_label],
+                hole=0.6,
+                rotation=90,
+                marker=dict(colors=pie_palette),
+                textinfo='label+percent',
+                textfont=dict(color="#0F172A" if is_light else "#FFFFFF", family="Inter", size=12, weight="bold"),
+                hovertemplate=f"<b>%{{label}}</b><br>{metric_label}: {metric_prefix}%{{value:{metric_fmt}}} (%{{percent}})<extra></extra>"
+            ))
+            fig_pay.update_layout(
+                paper_bgcolor=pt['paper_bgcolor'], plot_bgcolor=pt['plot_bgcolor'],
+                font=dict(family='Inter', color=axis_font_color, weight="bold"),
+                transition=pt['transition'],
+                legend=dict(
+                    orientation="h", yanchor="bottom", y=-0.15, xanchor="center", x=0.5,
+                    font=legend_font,
+                    bgcolor="rgba(255, 255, 255, 0.9)" if is_light else "rgba(15, 23, 42, 0.85)",
+                    bordercolor="#CBD5E1" if is_light else "rgba(0, 240, 255, 0.2)",
+                    borderwidth=1
+                ),
+                margin=dict(l=35, r=35, t=25, b=55), height=380
+            )
+            st.plotly_chart(fig_pay, width="stretch", theme=None, config={"displayModeBar": False, "staticPlot": False})
+            st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 6px; font-weight: 700;'>Active Slice Snapshot:</p>", unsafe_allow_html=True)
+            render_slice_table(pay_df, is_light, height=160)
+
+        elif chart_id == "day_of_week":
+            dow_title_color = "#0F172A" if is_light else "#00F0FF"
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {dow_title_color}; font-weight: 800;'>📅 Day-of-Week Purchasing Velocity ({metric_label})</h3>", unsafe_allow_html=True)
+            days_order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+            dow_df = modal_slice.groupby('day_name').agg(
+                Revenue=('gross_revenue', 'sum'),
+                Orders=('orders_count', 'sum'),
+                Units=('items_sold', 'sum')
+            ).reindex(days_order).fillna(0).reset_index()
+            dow_df = dow_df.rename(columns={'day_name': 'Day'})
+
+            max_val = dow_df[metric_label].max()
+            peak_c = '#0284C7' if is_light else '#00F0FF'
+            muted_c = '#CBD5E1' if is_light else 'rgba(0, 240, 255, 0.35)'
+            colors_list = [peak_c if r == max_val else muted_c for r in dow_df[metric_label]]
+
+            fig = go.Figure(go.Bar(
+                x=dow_df['Day'], y=dow_df[metric_label],
+                marker=dict(color=colors_list, line=dict(color=peak_c, width=1)),
+                hovertemplate=f"<b>%{{x}}</b><br>{metric_label}: {metric_prefix}%{{y:{metric_fmt}}}<extra></extra>"
+            ))
+            fig.update_layout(
+                paper_bgcolor=pt['paper_bgcolor'], plot_bgcolor=pt['plot_bgcolor'],
+                font=dict(family='Inter', color=axis_font_color, weight="bold"),
+                transition=pt['transition'],
+                xaxis=dict(showgrid=False, title=dict(text="Day of Week", font=dict(color=axis_font_color, family="Inter", size=12, weight="bold"), standoff=22), tickfont=axis_tick_font, automargin=True),
+                yaxis=dict(showgrid=True, gridcolor=pt['grid_color'], tickprefix=metric_prefix, title=dict(text=metric_choice, font=dict(color=axis_font_color, family="Inter", size=12, weight="bold"), standoff=16), tickfont=axis_tick_font, automargin=True),
+                hoverlabel=dict(bgcolor=pt['hover_bg'], font=dict(color=pt['hover_font'])),
+                margin=dict(l=85, r=35, t=30, b=65), height=380
+            )
+            st.plotly_chart(fig, width="stretch", theme=None, config={"displayModeBar": False, "staticPlot": False})
+            st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 6px; font-weight: 700;'>Active Slice Snapshot:</p>", unsafe_allow_html=True)
+            render_slice_table(dow_df, is_light, height=160)
+
+        elif chart_id == "top_cities":
+            city_title_color = "#0F172A" if is_light else "#38BDF8"
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {city_title_color}; font-weight: 800;'>🌍 Top Cities by {c_label} (DimLocation)</h3>", unsafe_allow_html=True)
+            if not city_slice.empty:
+                plot_cities = city_slice.sort_values(c_col, ascending=True)
+                city_colorscale = [[0, '#0284C7'], [0.5, '#0369A1'], [1, '#0F172A']] if is_light else [[0, '#0EA5E9'], [0.5, '#38BDF8'], [1, '#00F0FF']]
+                fig_city = go.Figure(go.Bar(
+                    x=plot_cities[c_col],
+                    y=plot_cities['city'],
+                    orientation='h',
+                    marker=dict(
+                        color=plot_cities[c_col],
+                        colorscale=city_colorscale,
+                        line=dict(color='rgba(2, 132, 199, 0.6)' if is_light else 'rgba(0, 240, 255, 0.45)', width=1)
+                    ),
+                    hovertemplate=f"<b>%{{y}}</b><br>{c_label}: {c_prefix}%{{x:{c_fmt}}}<extra></extra>"
+                ))
+                fig_city.update_layout(
+                    paper_bgcolor=pt['paper_bgcolor'], plot_bgcolor=pt['plot_bgcolor'],
+                    font=dict(family='Inter', color=axis_font_color, weight="bold"),
+                    transition=pt['transition'],
+                    xaxis=dict(showgrid=True, gridcolor=pt['grid_color'], tickprefix=c_prefix, tickfont=axis_tick_font, automargin=True),
+                    yaxis=dict(showgrid=False, tickfont=axis_tick_font, automargin=True),
+                    hoverlabel=dict(bgcolor=pt['hover_bg'], bordercolor="rgba(2, 132, 199, 0.5)" if is_light else "rgba(0, 240, 255, 0.5)", font=dict(color=pt['hover_font'])),
+                    margin=dict(l=140, r=35, t=25, b=55), height=380
+                )
+                st.plotly_chart(fig_city, width="stretch", theme=None, config={"displayModeBar": False, "staticPlot": False})
+                st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 6px; font-weight: 700;'>Active Slice Snapshot:</p>", unsafe_allow_html=True)
+                render_slice_table(city_slice, is_light, height=160)
+            else:
+                st.info("No city records match the current selection.")
+
+        elif chart_id == "batch_ledger":
+            title_col = "#0F172A" if is_light else "#00F0FF"
+            st.markdown(f"<h3 style='font-family: Orbitron; font-size: 1.15rem; color: {title_col}; font-weight: 800;'>⚡ Airflow & Kafka Incremental Batch Ledger</h3>", unsafe_allow_html=True)
+
+            total_b = len(batch_slice) if batch_slice is not None else 0
+            kafka_b = int(batch_slice['source_pipeline'].str.contains('Kafka', case=False, na=False).sum()) if (batch_slice is not None and not batch_slice.empty and 'source_pipeline' in batch_slice.columns) else 0
+            airflow_b = total_b - kafka_b
+
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Warehouse Status", b_meta.get("status", "ACTIVE"))
+            c2.metric("Total Fact Rows", f"{b_meta.get('records_processed', 0):,}")
+            c3.metric("Airflow Batches", f"{airflow_b:,}")
+            c4.metric("Kafka Stream Batches", f"{kafka_b:,}")
+
+            if batch_slice is not None and not batch_slice.empty:
+                st.markdown(f"<p style='font-size: 0.85rem; color: {snapshot_color}; margin-top: 8px; font-weight: 700;'>Committed Batches ({source_filter}):</p>", unsafe_allow_html=True)
+                render_slice_table(batch_slice, is_light, height=300)
+            else:
+                st.info("No incremental batches match the selected pipeline source.")
+
+
+
+
+======================================================================
+FILE: src/dashboard/styles.py
+======================================================================
+import streamlit as st
+from config import LOGIN_BG_PATH, LOADING_BG_PATH, get_asset_base64
+
+def apply_custom_styles(view_mode: str = "dashboard"):
+    current_theme = st.session_state.get("theme", "dark")
+    is_light = current_theme == "light"
+
+    overflow_rule = "overflow: hidden !important;" if view_mode in ("login", "loading") else ""
+    header_display = "display: none !important;" if view_mode in ("login", "loading") else "background: transparent !important;"
+    sidebar_display = "display: none !important;" if view_mode in ("login", "loading") else ""
+
+    app_view_bg = "#050811 !important;"
+    if view_mode == "login":
+        app_view_bg = (
+            "radial-gradient(circle at 15% 15%, rgba(0, 240, 255, 0.12) 0%, transparent 40%), "
+            "radial-gradient(circle at 85% 85%, rgba(168, 85, 247, 0.14) 0%, transparent 45%), "
+            "radial-gradient(circle at 50% 20%, rgba(14, 165, 233, 0.08) 0%, transparent 50%), "
+            "linear-gradient(rgba(0, 240, 255, 0.035) 1px, transparent 1px) 0 0 / 48px 48px, "
+            "linear-gradient(90deg, rgba(0, 240, 255, 0.035) 1px, transparent 1px) 0 0 / 48px 48px, "
+            "linear-gradient(180deg, #060B19 0%, #030611 100%) !important;"
+        )
+    elif view_mode == "loading":
+        app_view_bg = "#02040A !important;"
+    elif view_mode == "dashboard":
+        app_view_bg = "#F1F5F9 !important;" if is_light else "#050811 !important;"
+
+    # Theme Variables
+    body_bg = "#F1F5F9" if is_light else "#050811"
+    body_color = "#0F172A" if is_light else "#E2E8F0"
+    sidebar_bg = "#FFFFFF" if is_light else "rgba(8, 12, 24, 0.95)"
+    sidebar_border = "1px solid #CBD5E1" if is_light else "1px solid rgba(0, 240, 255, 0.15)"
+    card_bg = "#FFFFFF" if is_light else "rgba(14, 21, 38, 0.72)"
+    card_border = "1px solid #CBD5E1" if is_light else "1px solid rgba(0, 240, 255, 0.22)"
+    card_shadow = "0 4px 16px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04)" if is_light else "0 8px 32px 0 rgba(0, 240, 255, 0.06), inset 0 0 15px rgba(121, 40, 202, 0.05)"
+    title_gradient = "linear-gradient(135deg, #0284C7 0%, #1D4ED8 100%)" if is_light else "linear-gradient(135deg, #00F0FF 0%, #38BDF8 50%, #A855F7 100%)"
+    subtitle_color = "#475569" if is_light else "#94A3B8"
+    metric_title_color = "#475569" if is_light else "#94A3B8"
+    metric_val_gradient = "linear-gradient(135deg, #0F172A 0%, #1E293B 100%)" if is_light else "linear-gradient(135deg, #FFFFFF 30%, #38BDF8 100%)"
+    chart_title_color = "#0369A1" if is_light else "#00F0FF"
+    filter_chip_bg = "#E0F2FE" if is_light else "rgba(0, 240, 255, 0.1)"
+    filter_chip_border = "1px solid #7DD3FC" if is_light else "1px solid rgba(0, 240, 255, 0.3)"
+    filter_chip_color = "#0284C7" if is_light else "#00F0FF"
+
+    main_container_css = ""
+    if view_mode == "login":
+        main_container_css = """
+        [data-testid="stMainBlockContainer"] {
+            min-height: 100vh !important;
+            display: flex !important;
+            flex-direction: column !important;
+            justify-content: center !important;
+            align-items: center !important;
+            padding: 1rem !important;
+            max-width: 100vw !important;
+            overflow: hidden !important;
+        }
+        """
+    elif view_mode == "loading":
+        main_container_css = """
+        [data-testid="stMainBlockContainer"] {
+            padding: 0 !important;
+            margin: 0 !important;
+            max-width: 100vw !important;
+            max-height: 100vh !important;
+            overflow: hidden !important;
+        }
+        iframe {
+            position: fixed !important;
+            top: 0 !important;
+            left: 0 !important;
+            width: 100vw !important;
+            height: 100vh !important;
+            z-index: 999999 !important;
+            border: none !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+        }
+        """
+
+    css = f"""
+    <style>
+    @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;800;900&family=Rajdhani:wght@500;600;700&family=Inter:wght@300;400;500;600;700&display=swap');
+
+    html, body {{
+        background: {body_bg} !important;
+        color: {body_color} !important;
+        font-family: 'Inter', sans-serif !important;
+        {overflow_rule}
+    }}
+
+    [data-testid="stAppViewContainer"] {{
+        background: {app_view_bg}
+        color: {body_color} !important;
+        font-family: 'Inter', sans-serif !important;
+        {overflow_rule}
+    }}
+
+    [data-testid="stHeader"] {{
+        {header_display}
+    }}
+
+    [data-testid="stSidebar"] {{
+        background: {sidebar_bg} !important;
+        backdrop-filter: blur(25px) !important;
+        border-right: {sidebar_border} !important;
+        {sidebar_display}
+    }}
+
+    [data-testid="stSidebarCollapseButton"] {{
+        {sidebar_display}
+    }}
+
+    {main_container_css}
+
+    /* --- LOGIN VIEWPORT STYLES (ULTRA-FAST CYBER THEME) --- */
+    [data-testid="stForm"] {{
+        background: rgba(9, 14, 28, 0.85) !important;
+        backdrop-filter: blur(30px) saturate(160%) !important;
+        -webkit-backdrop-filter: blur(30px) saturate(160%) !important;
+        border: 1px solid rgba(0, 240, 255, 0.22) !important;
+        border-top: 2px solid #00F0FF !important;
+        border-radius: 22px !important;
+        padding: 2.2rem 2.2rem 2rem 2.2rem !important;
+        box-shadow: 0 0 50px rgba(0, 240, 255, 0.14), 0 25px 50px -12px rgba(0, 0, 0, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.1) !important;
+        width: 100% !important;
+        max-width: 440px !important;
+        margin: auto !important;
+        position: relative !important;
+    }}
+
+    .login-status-pill {{
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 4px 14px;
+        background: rgba(0, 240, 255, 0.08);
+        border: 1px solid rgba(0, 240, 255, 0.3);
+        border-radius: 9999px;
+        font-family: 'Rajdhani', sans-serif;
+        font-size: 0.72rem;
+        font-weight: 700;
+        letter-spacing: 2.2px;
+        color: #00F0FF;
+        margin: 0 auto 1.1rem auto;
+        box-shadow: 0 0 12px rgba(0, 240, 255, 0.2);
+    }}
+    .login-status-dot {{
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #00F0FF;
+        box-shadow: 0 0 8px #00F0FF;
+        display: inline-block;
+        animation: pulseStatus 2s infinite ease-in-out;
+    }}
+    @keyframes pulseStatus {{
+        0%, 100% {{ opacity: 1; transform: scale(1); }}
+        50% {{ opacity: 0.35; transform: scale(0.8); }}
+    }}
+
+    .login-cyber-shield {{
+        position: relative;
+        width: 72px;
+        height: 72px;
+        margin: 0 auto 1.1rem auto;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }}
+    .login-cyber-ring {{
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        border: 1.5px dashed rgba(0, 240, 255, 0.45);
+        animation: rotateRing 14s linear infinite;
+    }}
+    @keyframes rotateRing {{
+        from {{ transform: rotate(0deg); }}
+        to {{ transform: rotate(360deg); }}
+    }}
+    .login-cyber-inner {{
+        width: 60px;
+        height: 60px;
+        border-radius: 50%;
+        background: radial-gradient(circle, rgba(0, 240, 255, 0.22) 0%, rgba(121, 40, 202, 0.12) 65%, transparent 100%);
+        border: 1px solid rgba(0, 240, 255, 0.4);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 0 20px rgba(0, 240, 255, 0.35);
+    }}
+
+    .login-title-text {{
+        font-family: 'Orbitron', sans-serif;
+        font-size: 1.5rem;
+        font-weight: 900;
+        letter-spacing: 3px;
+        color: #FFFFFF;
+        text-align: center;
+        margin: 0 0 0.35rem 0;
+        background: linear-gradient(135deg, #FFFFFF 30%, #00F0FF 100%);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        text-shadow: 0 0 25px rgba(0, 240, 255, 0.45);
+    }}
+
+    .login-subtitle-text {{
+        font-family: 'Rajdhani', sans-serif;
+        font-size: 0.85rem;
+        font-weight: 700;
+        letter-spacing: 2.8px;
+        text-transform: uppercase;
+        color: #38BDF8;
+        text-align: center;
+        margin-bottom: 1.6rem;
+    }}
+
+    /* Interactive Inputs with Multi-Layer Neon Cyan Focus Glow */
+    .stTextInput input {{
+        background: rgba(6, 11, 24, 0.9) !important;
+        border: 1px solid rgba(0, 240, 255, 0.22) !important;
+        border-radius: 12px !important;
+        color: #F8FAFC !important;
+        font-family: 'Rajdhani', sans-serif !important;
+        font-size: 1rem !important;
+        font-weight: 600 !important;
+        letter-spacing: 0.8px !important;
+        padding: 0.7rem 1rem !important;
+        transition: all 0.25s ease !important;
+    }}
+    .stTextInput input:focus {{
+        border-color: #00F0FF !important;
+        background: rgba(8, 16, 36, 0.95) !important;
+        box-shadow: 0 0 20px rgba(0, 240, 255, 0.45), inset 0 0 10px rgba(0, 240, 255, 0.15) !important;
+    }}
+
+    /* Full-width Gradient Action Button (Cyan to Electric Violet) */
+    .login-btn-container .stButton>button {{
+        background: linear-gradient(135deg, #00F0FF 0%, #0284C7 50%, #7928CA 100%) !important;
+        color: #FFFFFF !important;
+        font-family: 'Orbitron', sans-serif !important;
+        font-weight: 800 !important;
+        font-size: 0.95rem !important;
+        letter-spacing: 2.5px !important;
+        border: none !important;
+        border-radius: 12px !important;
+        padding: 0.75rem 1.5rem !important;
+        box-shadow: 0 0 28px rgba(0, 240, 255, 0.42), 0 4px 15px rgba(2, 132, 199, 0.35) !important;
+        transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1) !important;
+    }}
+    .login-btn-container .stButton>button:hover {{
+        transform: translateY(-1.5px) !important;
+        box-shadow: 0 0 38px rgba(0, 240, 255, 0.7), 0 8px 24px rgba(121, 40, 202, 0.5) !important;
+    }}
+    .login-btn-container .stButton>button:active {{
+        transform: translateY(1px) !important;
+    }}
+
+    .login-footer-security {{
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        margin-top: 1.4rem;
+        font-family: 'Rajdhani', sans-serif;
+        font-size: 0.72rem;
+        font-weight: 600;
+        letter-spacing: 1.8px;
+        color: #64748B;
+        text-align: center;
+    }}
+    .login-footer-security span.sec-lock {{
+        color: #00F0FF;
+    }}
+
+    /* --- DASHBOARD VIEWPORT STYLES --- */
+    .portal-title {{
+        font-family: 'Orbitron', sans-serif;
+        font-size: 1.75rem;
+        font-weight: 900;
+        letter-spacing: 1.5px;
+        background: {title_gradient};
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin: 0;
+    }}
+
+    .portal-subtitle {{
+        font-family: 'Rajdhani', sans-serif;
+        font-size: 0.92rem;
+        font-weight: 600;
+        letter-spacing: 2px;
+        text-transform: uppercase;
+        color: {subtitle_color};
+        margin: 2px 0 0 0;
+    }}
+
+    .header-cart-icon {{
+        font-size: 1.7rem;
+        filter: drop-shadow(0 0 8px {"#0284C7" if is_light else "#00F0FF"});
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }}
+
+    /* Strictly Equal Unified Metric Cards - Responsive & Anti-Clipping */
+    .metric-card-box {{
+        background: {card_bg} !important;
+        backdrop-filter: blur(20px) !important;
+        -webkit-backdrop-filter: blur(20px) !important;
+        border: {card_border} !important;
+        border-radius: 12px !important;
+        padding: 0.75rem 0.85rem 0.45rem 0.85rem !important;
+        min-height: 136px !important;
+        box-sizing: border-box !important;
+        box-shadow: {card_shadow} !important;
+        display: flex !important;
+        flex-direction: column !important;
+        justify-content: space-between !important;
+        overflow: visible !important;
+    }}
+    .metric-card-box:hover {{
+        border-color: {"rgba(2, 132, 199, 0.5)" if is_light else "rgba(0, 240, 255, 0.45)"} !important;
+    }}
+
+    .metric-header {{
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }}
+    .metric-title {{
+        font-family: 'Rajdhani', sans-serif;
+        font-size: 0.82rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 1.2px;
+        color: {metric_title_color};
+    }}
+    .metric-value {{
+        font-family: 'Rajdhani', 'Inter', -apple-system, sans-serif !important;
+        font-size: clamp(1.15rem, 1.8vw, 1.6rem) !important;
+        font-weight: 700 !important;
+        margin: 0.1rem 0 !important;
+        background: {metric_val_gradient};
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        white-space: nowrap !important;
+        overflow: hidden !important;
+        text-overflow: clip !important;
+        line-height: 1.25 !important;
+    }}
+    .metric-footer {{
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 0.74rem;
+        font-weight: 600;
+    }}
+    .delta-up {{ color: #10B981; display: flex; align-items: center; gap: 3px; }}
+    .delta-down {{ color: #EF4444; display: flex; align-items: center; gap: 3px; }}
+    .delta-neutral {{ color: {subtitle_color}; display: flex; align-items: center; gap: 3px; }}
+
+    /* Filter Chips */
+    .filter-chip {{
+        display: inline-flex;
+        align-items: center;
+        background: {filter_chip_bg};
+        border: {filter_chip_border};
+        color: {filter_chip_color};
+        padding: 3px 10px;
+        border-radius: 9999px;
+        font-size: 0.78rem;
+        font-family: 'Rajdhani', sans-serif;
+        font-weight: 600;
+        margin-right: 6px;
+    }}
+
+    /* General Glass Card for Charts - Instant Static Render */
+    .glass-card {{
+        background: {card_bg} !important;
+        backdrop-filter: blur(20px) !important;
+        -webkit-backdrop-filter: blur(20px) !important;
+        border: {card_border} !important;
+        border-radius: 14px !important;
+        padding: 1.1rem !important;
+        box-shadow: {card_shadow} !important;
+        position: relative !important;
+        margin-bottom: 0.4rem !important;
+    }}
+    .glass-card:hover {{
+        border-color: {"rgba(2, 132, 199, 0.5)" if is_light else "rgba(0, 240, 255, 0.45)"} !important;
+    }}
+
+    .chart-card-title {{
+        font-family: 'Orbitron', sans-serif;
+        font-size: 0.95rem;
+        font-weight: 700;
+        color: {"#0F172A" if is_light else "#00F0FF"};
+        margin: 0;
+    }}
+
+    /* Deep Dive Action Pill Button */
+    [data-testid="column"]:has(.chart-deepdive-btn) {{
+        min-width: 95px !important;
+    }}
+    [data-testid="column"]:has(.chart-deepdive-btn) button,
+    div:has(.chart-deepdive-btn) + div button,
+    .chart-deepdive-btn .stButton>button {{
+        height: 32px !important;
+        min-height: 32px !important;
+        max-height: 32px !important;
+        padding: 0 6px !important;
+        border-radius: 6px !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        font-family: 'Rajdhani', sans-serif !important;
+        font-weight: 700 !important;
+        font-size: clamp(0.72rem, 0.95vw, 0.84rem) !important;
+        letter-spacing: 0.2px !important;
+        white-space: nowrap !important;
+        overflow: visible !important;
+        width: 100% !important;
+        background: {"#FFFFFF" if is_light else "rgba(0, 240, 255, 0.12)"} !important;
+        border: {"1px solid #CBD5E1" if is_light else "1px solid rgba(0, 240, 255, 0.4)"} !important;
+        color: {"#0284C7" if is_light else "#00F0FF"} !important;
+        -webkit-text-fill-color: {"#0284C7" if is_light else "#00F0FF"} !important;
+        box-shadow: {"0 1px 4px rgba(15, 23, 42, 0.08)" if is_light else "0 0 10px rgba(0, 240, 255, 0.2)"} !important;
+        transition: all 0.2s ease !important;
+    }}
+    .chart-deepdive-btn .stButton>button p,
+    .chart-deepdive-btn .stButton>button span,
+    [data-testid="column"]:has(.chart-deepdive-btn) button p,
+    [data-testid="column"]:has(.chart-deepdive-btn) button span,
+    div:has(.chart-deepdive-btn) + div button p,
+    div:has(.chart-deepdive-btn) + div button span {{
+        white-space: nowrap !important;
+        overflow: visible !important;
+        text-overflow: clip !important;
+        font-family: 'Rajdhani', sans-serif !important;
+        font-weight: 700 !important;
+        font-size: clamp(0.72rem, 0.95vw, 0.84rem) !important;
+        margin: 0 auto !important;
+        padding: 0 !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        text-align: center !important;
+        line-height: 1 !important;
+    }}
+    [data-testid="column"]:has(.chart-deepdive-btn) button:hover,
+    div:has(.chart-deepdive-btn) + div button:hover,
+    .chart-deepdive-btn .stButton>button:hover {{
+        background: {"#E0F2FE" if is_light else "rgba(0, 240, 255, 0.25)"} !important;
+        border-color: {"#0284C7" if is_light else "#00F0FF"} !important;
+        color: {"#0369A1" if is_light else "#FFFFFF"} !important;
+        -webkit-text-fill-color: {"#0369A1" if is_light else "#FFFFFF"} !important;
+        box-shadow: {"0 2px 8px rgba(2, 132, 199, 0.2)" if is_light else "0 0 15px rgba(0, 240, 255, 0.4)"} !important;
+    }}
+
+    /* Sidebar Red Accent Logout Button */
+    div:has(.logout-btn-container) + div button,
+    .logout-btn-container .stButton>button {{
+        background: {"#FEF2F2" if is_light else "linear-gradient(135deg, rgba(239, 68, 68, 0.25) 0%, rgba(220, 38, 38, 0.6) 100%)"} !important;
+        color: {"#DC2626" if is_light else "#FCA5A5"} !important;
+        -webkit-text-fill-color: {"#DC2626" if is_light else "#FCA5A5"} !important;
+        border: {"1px solid #F87171" if is_light else "1px solid #EF4444"} !important;
+        box-shadow: {"0 1px 4px rgba(239, 68, 68, 0.15)" if is_light else "0 0 15px rgba(239, 68, 68, 0.3)"} !important;
+        font-family: 'Rajdhani', sans-serif !important;
+        font-weight: 700 !important;
+        letter-spacing: 1.5px !important;
+        border-radius: 8px !important;
+    }}
+    div:has(.logout-btn-container) + div button:hover,
+    .logout-btn-container .stButton>button:hover {{
+        background: {"#FEE2E2" if is_light else "rgba(239, 68, 68, 0.4)"} !important;
+        border-color: #EF4444 !important;
+        color: {"#B91C1C" if is_light else "#FFFFFF"} !important;
+        -webkit-text-fill-color: {"#B91C1C" if is_light else "#FFFFFF"} !important;
+        box-shadow: {"0 2px 8px rgba(239, 68, 68, 0.25)" if is_light else "0 0 25px rgba(239, 68, 68, 0.6)"} !important;
+    }}
+
+    /* Header Top Right Buttons & Modal Buttons Unified Alignment & Dimensions */
+    .theme-toggle-btn, .header-download-btn {{
+        display: flex !important;
+        align-items: center !important;
+        justify-content: flex-end !important;
+        height: 38px !important;
+        margin: 0 !important;
+        padding: 0 !important;
+    }}
+    .theme-toggle-btn .stButton, .header-download-btn .stButton {{
+        width: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+    }}
+    [data-testid="column"]:has(.theme-toggle-btn) button,
+    div:has(.theme-toggle-btn) + div button,
+    .theme-toggle-btn .stButton>button,
+    [data-testid="column"]:has(.header-download-btn) button,
+    div:has(.header-download-btn) + div button,
+    .header-download-btn .stButton>button,
+    div[data-testid="stDialog"] .stButton>button,
+    div[data-testid="stDialog"] .stDownloadButton>button {{
+        height: 38px !important;
+        min-height: 38px !important;
+        max-height: 38px !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        padding: 0 14px !important;
+        margin: 0 !important;
+        font-family: 'Rajdhani', sans-serif !important;
+        font-weight: 700 !important;
+        font-size: 0.92rem !important;
+        letter-spacing: 0.8px !important;
+        border-radius: 8px !important;
+        box-sizing: border-box !important;
+        vertical-align: middle !important;
+        text-align: center !important;
+    }}
+    div[data-testid="stDialog"] .stButton>button p,
+    div[data-testid="stDialog"] .stButton>button span,
+    div[data-testid="stDialog"] .stDownloadButton>button p,
+    div[data-testid="stDialog"] .stDownloadButton>button span {{
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        text-align: center !important;
+        line-height: 1 !important;
+        margin: 0 auto !important;
+        padding: 0 !important;
+    }}
+
+    /* Theme Toggle Button Specific Style */
+    [data-testid="column"]:has(.theme-toggle-btn) button,
+    div:has(.theme-toggle-btn) + div button,
+    .theme-toggle-btn .stButton>button {{
+        background: {"#FFFFFF" if is_light else "rgba(0, 240, 255, 0.12)"} !important;
+        background-color: {"#FFFFFF" if is_light else "rgba(0, 240, 255, 0.12)"} !important;
+        border: {"1px solid #CBD5E1" if is_light else "1px solid rgba(0, 240, 255, 0.35)"} !important;
+        color: {"#0F172A" if is_light else "#00F0FF"} !important;
+        -webkit-text-fill-color: {"#0F172A" if is_light else "#00F0FF"} !important;
+        box-shadow: {"0 1px 4px rgba(15, 23, 42, 0.08)" if is_light else "0 0 10px rgba(0, 240, 255, 0.2)"} !important;
+    }}
+    .theme-toggle-btn .stButton>button p,
+    .theme-toggle-btn .stButton>button span,
+    [data-testid="column"]:has(.theme-toggle-btn) button p,
+    [data-testid="column"]:has(.theme-toggle-btn) button span {{
+        white-space: nowrap !important;
+        overflow: visible !important;
+        text-overflow: clip !important;
+        font-family: 'Rajdhani', sans-serif !important;
+        font-weight: 700 !important;
+        font-size: 0.90rem !important;
+        margin: 0 auto !important;
+        padding: 0 !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        text-align: center !important;
+        line-height: 1 !important;
+    }}
+    [data-testid="column"]:has(.theme-toggle-btn) button:hover,
+    div:has(.theme-toggle-btn) + div button:hover,
+    .theme-toggle-btn .stButton>button:hover {{
+        background: {"#F0F9FF" if is_light else "rgba(0, 240, 255, 0.25)"} !important;
+        background-color: {"#F0F9FF" if is_light else "rgba(0, 240, 255, 0.25)"} !important;
+        border-color: {"#0284C7" if is_light else "#00F0FF"} !important;
+        color: {"#0284C7" if is_light else "#FFFFFF"} !important;
+        -webkit-text-fill-color: {"#0284C7" if is_light else "#FFFFFF"} !important;
+    }}
+
+    /* Header Download Report Button Style */
+    [data-testid="column"]:has(.header-download-btn) {{
+        min-width: 135px !important;
+    }}
+    [data-testid="column"]:has(.header-download-btn) button,
+    div:has(.header-download-btn) + div button,
+    .header-download-btn .stButton>button {{
+        white-space: nowrap !important;
+        overflow: visible !important;
+        min-width: 125px !important;
+        width: 100% !important;
+        padding: 0 8px !important;
+        background: {"linear-gradient(135deg, #0284C7 0%, #0369A1 100%)" if is_light else "linear-gradient(135deg, rgba(0, 240, 255, 0.2) 0%, rgba(56, 189, 248, 0.4) 100%)"} !important;
+        background-color: {"#0284C7" if is_light else "transparent"} !important;
+        border: {"1px solid #0284C7" if is_light else "1px solid #00F0FF"} !important;
+        color: {"#FFFFFF" if is_light else "#00F0FF"} !important;
+        -webkit-text-fill-color: {"#FFFFFF" if is_light else "#00F0FF"} !important;
+        box-shadow: {"0 2px 10px rgba(2, 132, 199, 0.25)" if is_light else "0 0 15px rgba(0, 240, 255, 0.35)"} !important;
+    }}
+    .header-download-btn .stButton>button p,
+    .header-download-btn .stButton>button span,
+    [data-testid="column"]:has(.header-download-btn) button p,
+    [data-testid="column"]:has(.header-download-btn) button span,
+    div:has(.header-download-btn) + div button p,
+    div:has(.header-download-btn) + div button span {{
+        white-space: nowrap !important;
+        overflow: visible !important;
+        text-overflow: clip !important;
+        font-family: 'Rajdhani', sans-serif !important;
+        font-weight: 700 !important;
+        font-size: clamp(0.76rem, 1.0vw, 0.90rem) !important;
+        margin: 0 auto !important;
+        padding: 0 !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        text-align: center !important;
+        line-height: 1 !important;
+    }}
+    [data-testid="column"]:has(.header-download-btn) button:hover,
+    div:has(.header-download-btn) + div button:hover,
+    .header-download-btn .stButton>button:hover {{
+        opacity: 0.92 !important;
+        box-shadow: {"0 4px 16px rgba(2, 132, 199, 0.35)" if is_light else "0 0 22px rgba(0, 240, 255, 0.6)"} !important;
+    }}
+
+    /* Universal Button Truncation Fix across all devices (Mobile, Tablet, Desktop) */
+    .stButton, .stButton > button {{
+        overflow: visible !important;
+    }}
+    .stButton > button p,
+    .stButton > button span {{
+        text-overflow: clip !important;
+        overflow: visible !important;
+        white-space: nowrap !important;
+    }}
+
+    /* Responsive adjustments for action buttons across tablet and mobile */
+    @media (max-width: 1024px) {{
+        [data-testid="column"]:has(.chart-deepdive-btn) {{
+            min-width: 85px !important;
+        }}
+        .chart-deepdive-btn .stButton>button {{
+            padding: 0 4px !important;
+            font-size: clamp(0.68rem, 0.9vw, 0.78rem) !important;
+            min-width: 90px !important;
+            height: 30px !important;
+            min-height: 30px !important;
+        }}
+        .chart-deepdive-btn .stButton>button p,
+        .chart-deepdive-btn .stButton>button span {{
+            font-size: 0.80rem !important;
+        }}
+        [data-testid="column"]:has(.header-download-btn) {{
+            min-width: 130px !important;
+        }}
+        .header-download-btn .stButton>button {{
+            padding: 0 8px !important;
+            font-size: 0.82rem !important;
+            min-width: 125px !important;
+        }}
+        .header-download-btn .stButton>button p,
+        .header-download-btn .stButton>button span {{
+            font-size: 0.82rem !important;
+        }}
+    }}
+    @media (max-width: 768px) {{
+        [data-testid="column"]:has(.chart-deepdive-btn) {{
+            min-width: 85px !important;
+        }}
+        .chart-deepdive-btn .stButton>button {{
+            padding: 0 4px !important;
+            font-size: 0.74rem !important;
+            min-width: 80px !important;
+            height: 28px !important;
+            min-height: 28px !important;
+        }}
+        .chart-deepdive-btn .stButton>button p,
+        .chart-deepdive-btn .stButton>button span {{
+            font-size: 0.74rem !important;
+        }}
+        [data-testid="column"]:has(.header-download-btn) {{
+            min-width: 115px !important;
+        }}
+        .header-download-btn .stButton>button {{
+            padding: 0 6px !important;
+            font-size: 0.76rem !important;
+            min-width: 110px !important;
+        }}
+        .header-download-btn .stButton>button p,
+        .header-download-btn .stButton>button span {{
+            font-size: 0.76rem !important;
+        }}
+    }}
+
+    /* Streamlit Bordered Container Wrapper for Chart Cards */
+    [data-testid="stVerticalBlockBorderWrapper"] {{
+        background: {card_bg} !important;
+        backdrop-filter: blur(20px) !important;
+        -webkit-backdrop-filter: blur(20px) !important;
+        border: {card_border} !important;
+        border-radius: 14px !important;
+        box-shadow: {card_shadow} !important;
+        padding: 0.85rem 1.1rem !important;
+        margin-bottom: 0.8rem !important;
+    }}
+    [data-testid="stVerticalBlockBorderWrapper"]:hover {{
+        border-color: {"rgba(2, 132, 199, 0.5)" if is_light else "rgba(0, 240, 255, 0.45)"} !important;
+    }}
+
+    /* Sidebar Reset All Filters Button */
+    div:has(.reset-btn-container) + div button,
+    .reset-btn-container .stButton>button {{
+        background: {"#FFFFFF" if is_light else "linear-gradient(135deg, rgba(0, 240, 255, 0.22) 0%, rgba(56, 189, 248, 0.4) 100%)"} !important;
+        background-color: {"#FFFFFF" if is_light else "transparent"} !important;
+        color: {"#0F172A" if is_light else "#FFFFFF"} !important;
+        -webkit-text-fill-color: {"#0F172A" if is_light else "#FFFFFF"} !important;
+        border: {"1px solid #CBD5E1" if is_light else "1px solid #00F0FF"} !important;
+        box-shadow: {"0 2px 8px rgba(15, 23, 42, 0.06)" if is_light else "0 0 18px rgba(0, 240, 255, 0.4)"} !important;
+        font-family: 'Rajdhani', sans-serif !important;
+        font-weight: 700 !important;
+        letter-spacing: 1px !important;
+        border-radius: 8px !important;
+        font-size: 0.92rem !important;
+    }}
+    div:has(.reset-btn-container) + div button:hover,
+    .reset-btn-container .stButton>button:hover {{
+        background: {"#F0F9FF" if is_light else "linear-gradient(135deg, rgba(0, 240, 255, 0.35) 0%, rgba(56, 189, 248, 0.6) 100%)"} !important;
+        background-color: {"#F0F9FF" if is_light else "transparent"} !important;
+        border-color: {"#0284C7" if is_light else "#00F0FF"} !important;
+        color: {"#0284C7" if is_light else "#FFFFFF"} !important;
+        -webkit-text-fill-color: {"#0284C7" if is_light else "#FFFFFF"} !important;
+        box-shadow: {"0 4px 14px rgba(2, 132, 199, 0.25)" if is_light else "0 0 25px rgba(0, 240, 255, 0.7)"} !important;
+    }}
+
+    /* High-contrast visibility in Light Mode */
+    {"[data-testid='stAppViewContainer'] .metric-title { color: #0F172A !important; font-weight: 700 !important; font-size: 0.84rem !important; }" if is_light else ""}
+    {"[data-testid='stAppViewContainer'] .metric-value { background: none !important; -webkit-text-fill-color: #0F172A !important; color: #0F172A !important; font-weight: 800 !important; }" if is_light else ""}
+    {"[data-testid='stAppViewContainer'] .metric-footer span { color: #334155 !important; font-weight: 600 !important; }" if is_light else ""}
+    {"[data-testid='stAppViewContainer'] .metric-card-box { background: #FFFFFF !important; border: 1px solid #CBD5E1 !important; box-shadow: 0 3px 12px rgba(15, 23, 42, 0.07) !important; }" if is_light else ""}
+    {"[data-testid='stAppViewContainer'] .chart-card-title { color: #0F172A !important; font-weight: 800 !important; }" if is_light else ""}
+
+    /* Universal Secondary Buttons in Light Mode */
+    {"[data-testid='stAppViewContainer'] button[kind='secondary'], [data-testid='stAppViewContainer'] button[data-testid*='stBaseButton-secondary'], [data-testid='stAppViewContainer'] .stButton > button:not([kind='primary']) { background: #FFFFFF !important; background-color: #FFFFFF !important; color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; border: 1px solid #CBD5E1 !important; font-weight: 700 !important; border-radius: 8px !important; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08) !important; }" if is_light else ""}
+    {"[data-testid='stAppViewContainer'] button[kind='secondary']:hover, [data-testid='stAppViewContainer'] button[data-testid*='stBaseButton-secondary']:hover, [data-testid='stAppViewContainer'] .stButton > button:not([kind='primary']):hover { background: #F0F9FF !important; background-color: #F0F9FF !important; color: #0284C7 !important; -webkit-text-fill-color: #0284C7 !important; border-color: #0284C7 !important; box-shadow: 0 2px 8px rgba(2, 132, 199, 0.2) !important; }" if is_light else ""}
+    {"[data-testid='stAppViewContainer'] button[kind='secondary'] p, [data-testid='stAppViewContainer'] button[kind='secondary'] span, [data-testid='stAppViewContainer'] .stButton > button:not([kind='primary']) p, [data-testid='stAppViewContainer'] .stButton > button:not([kind='primary']) span { color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; font-weight: 700 !important; }" if is_light else ""}
+    {"[data-testid='stAppViewContainer'] button[kind='secondary']:hover p, [data-testid='stAppViewContainer'] button[kind='secondary']:hover span, [data-testid='stAppViewContainer'] .stButton > button:not([kind='primary']):hover p, [data-testid='stAppViewContainer'] .stButton > button:not([kind='primary']):hover span { color: #0284C7 !important; -webkit-text-fill-color: #0284C7 !important; }" if is_light else ""}
+
+    /* Horizontal quick preset buttons */
+    {"[data-testid='stHorizontalBlock'] .stButton>button { background: #FFFFFF !important; background-color: #FFFFFF !important; color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; border: 1px solid #CBD5E1 !important; font-weight: 700 !important; border-radius: 8px !important; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06) !important; }" if is_light else ""}
+    {"[data-testid='stHorizontalBlock'] .stButton>button:hover { background: #E0F2FE !important; background-color: #E0F2FE !important; color: #0284C7 !important; -webkit-text-fill-color: #0284C7 !important; border-color: #0284C7 !important; }" if is_light else ""}
+
+    /* Sidebar Headings, Labels, and General Text in Light Mode */
+    {"[data-testid='stSidebar'] p, [data-testid='stSidebar'] span, [data-testid='stSidebar'] label, [data-testid='stSidebar'] label p, [data-testid='stSidebar'] label span, [data-testid='stSidebar'] .stMarkdown p, [data-testid='stSidebar'] .stMarkdown span, [data-testid='stSidebar'] h1, [data-testid='stSidebar'] h2, [data-testid='stSidebar'] h3, [data-testid='stSidebar'] h4 { color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; }" if is_light else ""}
+
+    /* Date Inputs (From Date & To Date) in Light Mode */
+    {"[data-testid='stDateInput'], [data-testid='stDateInput'] > div, [data-testid='stDateInput'] div, [data-testid='stDateInputField'], [data-testid='stDateInputFieldsScroller'], [data-testid='stSidebar'] [data-testid='stDateInput'], [data-testid='stSidebar'] [data-testid='stDateInputField'], [data-testid='stSidebar'] [data-testid='stDateInput'] div { background: #FFFFFF !important; background-color: #FFFFFF !important; }" if is_light else ""}
+    {"[data-testid='stDateInputField'], [data-testid='stDateInput'] [data-baseweb='input'], [data-testid='stSidebar'] [data-testid='stDateInputField'] { border: 1px solid #CBD5E1 !important; border-radius: 8px !important; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05) !important; background: #FFFFFF !important; }" if is_light else ""}
+    {"[data-testid='stDateInputField']:focus-within { border-color: #0284C7 !important; box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.2) !important; }" if is_light else ""}
+    {"[data-testid='stDateInput'] input, [data-testid='stSidebar'] [data-testid='stDateInput'] input, [data-testid='stDateInputField'] input, [data-testid='stDateInputField'] span { background: transparent !important; background-color: transparent !important; color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; font-weight: 600 !important; font-size: 0.92rem !important; border: none !important; }" if is_light else ""}
+    {"[data-testid='stDateInput'] label, [data-testid='stDateInput'] label p, [data-testid='stSidebar'] [data-testid='stDateInput'] label, [data-testid='stSidebar'] [data-testid='stDateInput'] label p { color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; font-weight: 700 !important; font-family: 'Rajdhani', sans-serif !important; }" if is_light else ""}
+
+    /* SVG Icons Transparency & Rendering in Light Mode */
+    {"[data-testid='stSidebar'] svg path[fill='none'], [data-testid='stDateInput'] svg path[fill='none'], [data-testid='stMultiSelect'] svg path[fill='none'], div[data-baseweb='calendar'] svg path[fill='none'], div[data-baseweb='popover'] svg path[fill='none'], svg path[fill='none'] { fill: none !important; display: none !important; }" if is_light else ""}
+    {"[data-testid='stSidebar'] svg, [data-testid='stDateInput'] svg, [data-testid='stMultiSelect'] svg, div[data-baseweb='calendar'] svg, div[data-baseweb='popover'] svg { color: #0F172A !important; fill: currentColor !important; }" if is_light else ""}
+    {"[data-testid='stSidebar'] svg path:not([fill='none']), [data-testid='stDateInput'] svg path:not([fill='none']), [data-testid='stMultiSelect'] svg path:not([fill='none']), div[data-baseweb='calendar'] svg path:not([fill='none']), div[data-baseweb='popover'] svg path:not([fill='none']) { fill: #0F172A !important; }" if is_light else ""}
+
+    /* Calendar Button on the right of Date Input */
+    {"[data-testid='stDateInputCalendarButton'], [data-testid='stDateInput'] [data-testid='stDateInputCalendarButton'], [data-testid='stSidebar'] [data-testid='stDateInputCalendarButton'], [data-testid='stDateInput'] button[aria-label*='date' i], [data-testid='stSidebar'] button[aria-label*='date' i], [data-testid='stDateInputClearButton'], [data-testid='stDateInput'] [data-baseweb='base-input'] > div, [data-testid='stDateInput'] [role='button'], [data-testid='stDateInput'] button { background: transparent !important; background-color: transparent !important; border: none !important; box-shadow: none !important; color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; }" if is_light else ""}
+
+    /* Multiselect Outer Box & Inner Container in Light Mode */
+    {"[data-testid='stMultiSelect'], [data-testid='stMultiSelect'] > div, [data-testid='stMultiSelect'] > div > div, [data-testid='stMultiSelectTagsContainer'], [data-testid='stSidebar'] [data-testid='stMultiSelect'], [data-testid='stSidebar'] [data-testid='stMultiSelect'] > div, [data-testid='stSidebar'] [data-testid='stMultiSelect'] > div > div, [data-testid='stSidebar'] [data-testid='stMultiSelectTagsContainer'], [data-testid='stMultiSelect'] [data-baseweb='select'], [data-testid='stMultiSelect'] [data-baseweb='select'] > div { background: #FFFFFF !important; background-color: #FFFFFF !important; color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; border-color: #CBD5E1 !important; }" if is_light else ""}
+    {"[data-testid='stMultiSelect'] > div:first-of-type, [data-testid='stSidebar'] [data-testid='stMultiSelect'] > div:first-of-type, [data-testid='stMultiSelect'] [data-baseweb='select'] > div { border: 1px solid #CBD5E1 !important; border-radius: 8px !important; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05) !important; background: #FFFFFF !important; }" if is_light else ""}
+    {"[data-testid='stMultiSelect'] input, [data-testid='stSidebar'] [data-testid='stMultiSelect'] input { background: transparent !important; background-color: transparent !important; color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; }" if is_light else ""}
+    {"[data-testid='stMultiSelect'] button:not([data-tag] button), [data-testid='stSidebar'] [data-testid='stMultiSelect'] button:not([data-tag] button) { background: transparent !important; background-color: transparent !important; border: none !important; color: #0F172A !important; }" if is_light else ""}
+
+    /* Chosen Chips / Tags in Multiselect: Light Background, Dark Text, Dark Buttons & Icons */
+    {"[data-tag], span[data-tag], div[data-tag], [data-tag-index], [data-testid='stMultiSelect'] [data-tag], [data-testid='stSidebar'] [data-tag], [data-baseweb='tag'], [data-testid='stSidebar'] [data-baseweb='tag'], [data-testid='stMultiSelect'] [data-baseweb='tag'], [data-testid='stDialog'] [data-baseweb='tag'] { background-color: #F1F5F9 !important; background: #F1F5F9 !important; border: 1px solid #CBD5E1 !important; border-radius: 6px !important; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05) !important; color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; }" if is_light else ""}
+    {"[data-tag] span, span[data-tag] span, [data-tag] p, [data-baseweb='tag'] span, [data-testid='stSidebar'] [data-baseweb='tag'] span, [data-testid='stMultiSelect'] [data-baseweb='tag'] span, [data-testid='stDialog'] [data-baseweb='tag'] span { color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; font-weight: 700 !important; }" if is_light else ""}
+    {"[data-tag] button, span[data-tag] button, [data-baseweb='tag'] [role='button'], [data-baseweb='tag'] button { background: transparent !important; background-color: transparent !important; color: #0F172A !important; border: none !important; }" if is_light else ""}
+    {"[data-tag] button:hover, span[data-tag] button:hover, [data-baseweb='tag'] [role='button']:hover, [data-baseweb='tag'] button:hover { background-color: #E2E8F0 !important; border-radius: 4px !important; }" if is_light else ""}
+    {"[data-tag] button:hover svg path:not([fill='none']), span[data-tag] button:hover svg path:not([fill='none']), [data-baseweb='tag'] [role='button']:hover svg path:not([fill='none']) { fill: #DC2626 !important; color: #DC2626 !important; }" if is_light else ""}
+
+    /* Sidebar Secondary Buttons (Select All) in Light Mode */
+    {"[data-testid='stSidebar'] .stButton > button { background: #FFFFFF !important; background-color: #FFFFFF !important; color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; border: 1px solid #CBD5E1 !important; font-weight: 700 !important; border-radius: 8px !important; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06) !important; }" if is_light else ""}
+    {"[data-testid='stSidebar'] .stButton > button:hover { background: #F0F9FF !important; background-color: #F0F9FF !important; color: #0284C7 !important; -webkit-text-fill-color: #0284C7 !important; border-color: #0284C7 !important; box-shadow: 0 2px 8px rgba(2, 132, 199, 0.2) !important; }" if is_light else ""}
+    {"[data-testid='stSidebar'] .stButton > button p, [data-testid='stSidebar'] .stButton > button span { color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; font-weight: 700 !important; }" if is_light else ""}
+    {"[data-testid='stSidebar'] .stButton > button:hover p, [data-testid='stSidebar'] .stButton > button:hover span { color: #0284C7 !important; -webkit-text-fill-color: #0284C7 !important; }" if is_light else ""}
+
+    /* Sidebar Expander and Checkbox in Light Mode */
+    {"[data-testid='stSidebar'] [data-testid='stExpander'] { background: #FFFFFF !important; border: 1px solid #CBD5E1 !important; border-radius: 8px !important; color: #0F172A !important; }" if is_light else ""}
+    {"[data-testid='stSidebar'] [data-testid='stExpander'] summary, [data-testid='stSidebar'] [data-testid='stExpander'] summary p, [data-testid='stSidebar'] [data-testid='stExpander'] summary span { color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; font-weight: 700 !important; }" if is_light else ""}
+    {"[data-testid='stSidebar'] [data-testid='stExpander'] summary svg { fill: #0F172A !important; }" if is_light else ""}
+    {"[data-testid='stSidebar'] [data-testid='stCheckbox'] label, [data-testid='stSidebar'] [data-testid='stCheckbox'] label span, [data-testid='stSidebar'] [data-testid='stCheckbox'] label p { color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; font-weight: 600 !important; }" if is_light else ""}
+
+    /* Global Calendar Popover & Dropdown Menus in Light Mode */
+    {"[data-testid='stMultiSelectDropdown'], [data-testid='stMultiSelectDropdown'] *, [data-testid='stDateInputCalendar'], [data-testid='stDateInputCalendar'] *, div[data-baseweb='popover'], div[data-baseweb='popover'] > div, div[data-baseweb='menu'], ul[role='listbox'], div[data-baseweb='calendar'], #stFloatingOverlayPortal * { background-color: #FFFFFF !important; background: #FFFFFF !important; color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; }" if is_light else ""}
+    {"[data-testid='stMultiSelectDropdown'], div[data-baseweb='popover'] { border: 1px solid #CBD5E1 !important; border-radius: 8px !important; box-shadow: 0 10px 25px rgba(15, 23, 42, 0.12) !important; }" if is_light else ""}
+    {"[data-testid='stMultiSelectDropdown'] [role='option']:hover, [data-testid='stMultiSelectDropdown'] [aria-selected='true'], ul[role='listbox'] li:hover, li[role='option']:hover, div[data-baseweb='menu'] li:hover, li[role='option'][aria-selected='true'] { background-color: #F1F5F9 !important; background: #F1F5F9 !important; color: #0284C7 !important; -webkit-text-fill-color: #0284C7 !important; }" if is_light else ""}
+    {"[data-testid='stDateInputCalendar'] button[aria-selected='true'], div[data-baseweb='calendar'] [aria-selected='true'], div[data-baseweb='calendar'] button[aria-selected='true'] { background-color: #0284C7 !important; background: #0284C7 !important; color: #FFFFFF !important; -webkit-text-fill-color: #FFFFFF !important; border-radius: 6px !important; }" if is_light else ""}
+    {"[data-testid='stDateInputCalendar'] button:hover, div[data-baseweb='calendar'] button:hover { background-color: #E0F2FE !important; color: #0284C7 !important; -webkit-text-fill-color: #0284C7 !important; border-radius: 6px !important; }" if is_light else ""}
+    {"[data-testid='stDateInputCalendar'] svg, div[data-baseweb='calendar'] svg, div[data-baseweb='popover'] svg { color: #0F172A !important; fill: currentColor !important; }" if is_light else ""}
+    {"[data-testid='stDateInputCalendar'] svg path:not([fill='none']), div[data-baseweb='calendar'] svg path:not([fill='none']), div[data-baseweb='popover'] svg path:not([fill='none']) { fill: #0F172A !important; }" if is_light else ""}
+
+    /* Global Deep Dive Modal Dialog (@st.dialog) in Light Mode */
+    {"div[data-testid='stDialog'] > div, div[data-testid='stDialog'] [role='dialog'], div[data-testid='stDialog'] [role='dialog'] > div, div[role='dialog'] { background-color: #FFFFFF !important; background: #FFFFFF !important; border: 1px solid #CBD5E1 !important; border-radius: 16px !important; box-shadow: 0 25px 50px -12px rgba(15, 23, 42, 0.25) !important; color: #0F172A !important; }" if is_light else ""}
+    {"div[data-testid='stDialog'] h2, div[data-testid='stDialog'] [role='dialog'] h2, div[data-testid='stDialog'] [role='dialog'] > div:first-child, div[data-testid='stDialog'] [role='dialog'] header { color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; font-family: 'Orbitron', sans-serif !important; font-weight: 800 !important; }" if is_light else ""}
+    {"div[data-testid='stDialog'] button[aria-label='Close'], div[data-testid='stDialog'] button[aria-label='Close'] svg, div[data-testid='stDialog'] button[aria-label='Close'] svg path { color: #0F172A !important; stroke: #0F172A !important; fill: none !important; }" if is_light else ""}
+    {"div[data-testid='stDialog'] button[aria-label='Close']:hover { background-color: #F1F5F9 !important; border-radius: 6px !important; }" if is_light else ""}
+    {"div[data-testid='stDialog'] [role='dialog'] p, div[data-testid='stDialog'] [role='dialog'] span, div[data-testid='stDialog'] [role='dialog'] label, div[data-testid='stDialog'] [role='dialog'] div { color: #0F172A !important; }" if is_light else ""}
+    {"div[data-testid='stDialog'] [data-testid='stRadio'] label, div[data-testid='stDialog'] [data-testid='stRadio'] label span, div[data-testid='stDialog'] [data-testid='stRadio'] label p { color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; font-weight: 600 !important; }" if is_light else ""}
+    {"div[data-testid='stDialog'] [data-testid='stRadio'] div[role='radiogroup'] > label > div:first-child { border-color: #94A3B8 !important; background-color: #FFFFFF !important; }" if is_light else ""}
+    {"div[data-testid='stDialog'] [data-testid='stRadio'] div[role='radiogroup'] > label[data-checked='true'] > div:first-child { border-color: #0284C7 !important; background-color: #0284C7 !important; }" if is_light else ""}
+    {"div[data-testid='stDialog'] [data-testid='stMultiSelect'] > div, div[data-testid='stDialog'] [data-testid='stMultiSelectTagsContainer'] { background-color: #FFFFFF !important; border: 1px solid #CBD5E1 !important; border-radius: 8px !important; }" if is_light else ""}
+    {"div[data-testid='stDialog'] [data-tag], div[data-testid='stDialog'] span[data-tag] { background-color: #F1F5F9 !important; border: 1px solid #CBD5E1 !important; color: #0F172A !important; }" if is_light else ""}
+    {"div[data-testid='stDialog'] [data-tag] span { color: #0F172A !important; -webkit-text-fill-color: #0F172A !important; }" if is_light else ""}
+    {"div[data-testid='stDialog'] .stDownloadButton > button, div[data-testid='stDialog'] .stDownloadButton button { background: linear-gradient(135deg, #0284C7 0%, #0369A1 100%) !important; background-color: #0284C7 !important; color: #FFFFFF !important; -webkit-text-fill-color: #FFFFFF !important; border: none !important; border-radius: 8px !important; font-weight: 700 !important; box-shadow: 0 4px 12px rgba(2, 132, 199, 0.25) !important; }" if is_light else ""}
+    {"div[data-testid='stDialog'] .stDownloadButton > button:hover, div[data-testid='stDialog'] .stDownloadButton button:hover { background: linear-gradient(135deg, #0369A1 0%, #075985 100%) !important; }" if is_light else ""}
+    {"div[data-testid='stDialog'] .stDownloadButton > button p, div[data-testid='stDialog'] .stDownloadButton button span { color: #FFFFFF !important; -webkit-text-fill-color: #FFFFFF !important; }" if is_light else ""}
+    {"div[data-testid='stDialog'] [data-testid='stDataFrame'] { border: 1px solid #CBD5E1 !important; border-radius: 8px !important; background-color: #FFFFFF !important; }" if is_light else ""}
+    {"div[data-testid='stDialog'] .js-plotly-plot .xtick text, div[data-testid='stDialog'] .js-plotly-plot .ytick text, div[data-testid='stDialog'] .js-plotly-plot .y2tick text, div[data-testid='stDialog'] .js-plotly-plot .legendtext, div[data-testid='stDialog'] .js-plotly-plot .g-xtitle text, div[data-testid='stDialog'] .js-plotly-plot .g-ytitle text, div[data-testid='stDialog'] .js-plotly-plot .g-y2title text { fill: #0F172A !important; color: #0F172A !important; font-weight: 700 !important; }" if is_light else ""}
+    {".js-plotly-plot .xtick text, .js-plotly-plot .ytick text, .js-plotly-plot .y2tick text, .js-plotly-plot .legendtext, .js-plotly-plot .g-xtitle text, .js-plotly-plot .g-ytitle text, .js-plotly-plot .g-y2title text { fill: #0F172A !important; color: #0F172A !important; font-weight: 700 !important; }" if is_light else ""}
+
+    /* Slice Table Container & Styling */
+    .slice-table-container {{ width: 100%; overflow-y: auto; overflow-x: auto; border-radius: 8px; margin-top: 6px; }}
+    .slice-table-light {{ background-color: #FFFFFF !important; border: 1px solid #CBD5E1 !important; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05) !important; }}
+    .slice-table-dark {{ background-color: #0B1120 !important; border: 1px solid rgba(0, 240, 255, 0.2) !important; }}
+    .slice-table {{ width: 100%; border-collapse: collapse; font-family: 'Inter', sans-serif; font-size: 0.83rem; text-align: left; }}
+    .slice-table-light th {{ background-color: #F1F5F9 !important; color: #0F172A !important; font-weight: 800 !important; border-bottom: 2px solid #CBD5E1 !important; padding: 8px 12px; position: sticky; top: 0; z-index: 2; }}
+    .slice-table-dark th {{ background-color: #111C35 !important; color: #00F0FF !important; font-weight: 800 !important; border-bottom: 2px solid rgba(0, 240, 255, 0.3) !important; padding: 8px 12px; position: sticky; top: 0; z-index: 2; }}
+    .slice-table-light td {{ background-color: #FFFFFF; color: #0F172A !important; font-weight: 700 !important; border-bottom: 1px solid #E2E8F0 !important; padding: 7px 12px; white-space: nowrap; }}
+    .slice-table-light tr:nth-child(even) td {{ background-color: #F8FAFC !important; }}
+    .slice-table-light tr:hover td {{ background-color: #E0F2FE !important; }}
+    .slice-table-dark td {{ background-color: #0B1120; color: #E2E8F0 !important; font-weight: 600 !important; border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important; padding: 7px 12px; white-space: nowrap; }}
+    .slice-table-dark tr:nth-child(even) td {{ background-color: rgba(15, 23, 42, 0.6) !important; }}
+    .slice-table-dark tr:hover td {{ background-color: rgba(0, 240, 255, 0.1) !important; }}
+
+    {"[data-testid='stAppViewContainer'] .metric-value { color: #FFFFFF !important; text-shadow: 0 0 10px rgba(0, 240, 255, 0.35) !important; }" if not is_light else ""}
+
+    /* --- Deep Blurred Backdrop & Glassmorphic Modal Dialogs --- */
+    div[data-testid="stDialog"] {{
+        background-color: {"rgba(255, 255, 255, 0.65)" if is_light else "rgba(2, 6, 23, 0.82)"} !important;
+        backdrop-filter: blur(20px) saturate(180%) !important;
+        -webkit-backdrop-filter: blur(20px) saturate(180%) !important;
+        transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1) !important;
+    }}
+    div[data-testid="stDialog"] div[role="dialog"] {{
+        background: {"#FFFFFF" if is_light else "linear-gradient(145deg, rgba(15, 23, 42, 0.96), rgba(6, 11, 25, 0.98))"} !important;
+        border: 1px solid {"rgba(2, 132, 199, 0.25)" if is_light else "rgba(0, 229, 255, 0.25)"} !important;
+        border-radius: 20px !important;
+        box-shadow: 0 30px 70px -15px rgba(0, 0, 0, 0.7), 0 0 45px {"rgba(2, 132, 199, 0.12)" if is_light else "rgba(0, 229, 255, 0.18)"} !important;
+        backdrop-filter: blur(25px) !important;
+        -webkit-backdrop-filter: blur(25px) !important;
+        padding: 1.6rem !important;
+    }}
+
+    /* Dialog Container Width & Spacing */
+    /* Completely suppress and dismiss any legacy stuck full-screen overlay */
+    #central_export_overlay,
+    .central-export-overlay {{
+        display: none !important;
+        opacity: 0 !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+        z-index: -9999 !important;
+    }}
+
+    /* Hidden 1x1 Execution iframes - Positioned offscreen so scripts execute reliably across all browsers */
+    iframe[height="1"], iframe[width="1"],
+    div[data-testid="stCustomComponentV1"]:has(iframe[height="1"]) {{
+        position: fixed !important;
+        top: -9999px !important;
+        left: -9999px !important;
+        width: 1px !important;
+        height: 1px !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
+        border: none !important;
+        visibility: visible !important;
+        display: block !important;
+    }}
+
+    /* Modal Dialog Container Styling */
+    div[data-testid="stDialog"] div[role="dialog"] {{
+        max-width: 800px !important;
+        width: 92vw !important;
+    }}
+
+    /* Modal Format Selection Cards - Symmetrical & Generously Spaced Dimensions */
+    .export-card-box {{
+        background: {"#FFFFFF" if is_light else "rgba(15, 23, 42, 0.94)"} !important;
+        border: 1px solid {"#CBD5E1" if is_light else "rgba(0, 229, 255, 0.35)"} !important;
+        border-radius: 16px !important;
+        padding: 1.4rem 1.25rem 1.5rem 1.25rem !important;
+        min-height: 310px !important;
+        height: auto !important;
+        box-sizing: border-box !important;
+        display: flex !important;
+        flex-direction: column !important;
+        justify-content: flex-start !important;
+        gap: 0.75rem !important;
+        box-shadow: {"0 4px 14px rgba(15, 23, 42, 0.06)" if is_light else "0 8px 24px rgba(0, 0, 0, 0.45), inset 0 0 15px rgba(0, 229, 255, 0.05)"} !important;
+        transition: transform 0.2s ease, border-color 0.2s ease !important;
+        overflow: visible !important;
+    }}
+    .export-card-box:hover {{
+        transform: translateY(-2px);
+        border-color: {"#0284C7" if is_light else "#00E5FF"} !important;
+    }}
+    .export-card-title,
+    div[data-testid="stDialog"] .export-card-title {{
+        font-family: 'Rajdhani', sans-serif !important;
+        font-weight: 700 !important;
+        font-size: 1.15rem !important;
+        color: {"#0F172A" if is_light else "#FFFFFF"} !important;
+        -webkit-text-fill-color: {"#0F172A" if is_light else "#FFFFFF"} !important;
+        margin-bottom: 0.25rem !important;
+        display: flex !important;
+        align-items: center !important;
+        gap: 8px !important;
+        min-height: 28px !important;
+    }}
+    .export-card-desc,
+    div[data-testid="stDialog"] .export-card-desc {{
+        font-size: 0.85rem !important;
+        color: {"#334155" if is_light else "#CBD5E1"} !important;
+        -webkit-text-fill-color: {"#334155" if is_light else "#CBD5E1"} !important;
+        line-height: 1.5 !important;
+        margin-bottom: 0.35rem !important;
+        min-height: 44px !important;
+    }}
+    .export-badge-list {{
+        list-style: none !important;
+        padding: 0 !important;
+        margin: 0.25rem 0 0 0 !important;
+        display: flex !important;
+        flex-direction: column !important;
+        gap: 10px !important;
+    }}
+    .export-badge-item,
+    div[data-testid="stDialog"] .export-badge-item {{
+        font-size: 0.84rem !important;
+        font-weight: 600 !important;
+        line-height: 1.4 !important;
+        color: {"#1E293B" if is_light else "#F8FAFC"} !important;
+        -webkit-text-fill-color: {"#1E293B" if is_light else "#F8FAFC"} !important;
+        display: flex !important;
+        align-items: flex-start !important;
+        gap: 10px !important;
+        word-break: normal !important;
+    }}
+    .export-badge-item .badge-icon {{
+        flex-shrink: 0 !important;
+        font-size: 0.95rem !important;
+        line-height: 1.3 !important;
+    }}
+    div[data-testid="stDialog"] .export-card-box p,
+    div[data-testid="stDialog"] .export-card-box span,
+    div[data-testid="stDialog"] .export-card-box li,
+    div[data-testid="stDialog"] .export-card-box div {{
+        color: {"#1E293B" if is_light else "#FFFFFF"} !important;
+        -webkit-text-fill-color: {"#1E293B" if is_light else "#FFFFFF"} !important;
+    }}
+
+    /* Cancel Button in Loading Overlay */
+    .cancel-export-btn {{
+        margin-top: 1.35rem !important;
+        padding: 7px 22px !important;
+        background: rgba(239, 68, 68, 0.12) !important;
+        border: 1px solid rgba(239, 68, 68, 0.45) !important;
+        border-radius: 8px !important;
+        color: #F87171 !important;
+        font-family: 'Rajdhani', sans-serif !important;
+        font-weight: 700 !important;
+        font-size: 0.90rem !important;
+        letter-spacing: 0.8px !important;
+        cursor: pointer !important;
+        transition: all 0.2s ease !important;
+        outline: none !important;
+    }}
+    .cancel-export-btn:hover {{
+        background: rgba(239, 68, 68, 0.3) !important;
+        border-color: #EF4444 !important;
+        color: #FFFFFF !important;
+        box-shadow: 0 0 14px rgba(239, 68, 68, 0.45) !important;
+    }}
+
+    /* Progress Bar and Counter Styling */
+    .prep-progress-wrapper {{
+        width: 100%;
+        max-width: 380px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin: 0.4rem 0 0.2rem;
+    }}
+    .prep-bar-track {{
+        flex: 1;
+        height: 8px;
+        background: {"rgba(203, 213, 225, 0.5)" if is_light else "rgba(255, 255, 255, 0.12)"};
+        border-radius: 999px;
+        overflow: hidden;
+        position: relative;
+    }}
+    .prep-bar-fill {{
+        width: 0%;
+        height: 100%;
+        background: linear-gradient(90deg, #00E5FF 0%, #38BDF8 60%, #10B981 100%);
+        border-radius: 999px;
+        box-shadow: 0 0 10px rgba(0, 229, 255, 0.8);
+        transition: width 0.15s ease-out;
+    }}
+    .prep-counter {{
+        font-family: 'Orbitron', monospace;
+        font-weight: 800;
+        font-size: 0.95rem;
+        color: {"#0284C7" if is_light else "#00E5FF"};
+        min-width: 45px;
+        text-align: right;
+    }}
+    
+    /* Centralized Export Overlay with 60-70% Backdrop Blur */
+    .central-export-overlay {{
+        position: fixed !important;
+        inset: 0 !important;
+        width: 100vw !important;
+        height: 100vh !important;
+        z-index: 99999999 !important;
+        background: {"rgba(241, 245, 249, 0.68)" if is_light else "rgba(2, 6, 23, 0.65)"} !important;
+        backdrop-filter: blur(18px) saturate(160%) !important;
+        -webkit-backdrop-filter: blur(18px) saturate(160%) !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        pointer-events: all !important;
+        animation: fadeInOverlay 0.2s ease-out forwards;
+    }}
+    @keyframes fadeInOverlay {{
+        from {{ opacity: 0; }}
+        to {{ opacity: 1; }}
+    }}
+    .central-export-card {{
+        background: {"#FFFFFF" if is_light else "linear-gradient(145deg, rgba(15, 23, 42, 0.96), rgba(6, 11, 25, 0.98))"} !important;
+        border: 1px solid {"rgba(2, 132, 199, 0.35)" if is_light else "rgba(0, 229, 255, 0.35)"} !important;
+        border-radius: 22px !important;
+        box-shadow: 0 30px 80px -15px rgba(0, 0, 0, 0.85), 0 0 50px {"rgba(2, 132, 199, 0.2)" if is_light else "rgba(0, 229, 255, 0.2)"} !important;
+        padding: 2.2rem 2.6rem !important;
+        text-align: center !important;
+        max-width: 460px !important;
+        width: 90% !important;
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: center !important;
+        justify-content: center !important;
+    }}
+    .central-export-card-light {{
+        background: #FFFFFF !important;
+        border: 1px solid rgba(2, 132, 199, 0.35) !important;
+        box-shadow: 0 25px 60px -12px rgba(15, 23, 42, 0.25) !important;
+    }}
+
+    /* Smart Animated Preparing Loader Inside Modal */
+    .prep-export-container {{
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        padding: 1.5rem 1rem 1rem;
+        margin-bottom: 0.8rem;
+    }}
+    .prep-cart-orbit {{
+        position: relative;
+        width: 72px;
+        height: 72px;
+        margin: 0 auto 1rem;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }}
+    .prep-pulse-aura {{
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        background: radial-gradient(circle, {"rgba(2, 132, 199, 0.35)" if is_light else "rgba(0, 229, 255, 0.35)"} 0%, transparent 70%);
+        animation: pulsePrepAura 2s infinite ease-in-out;
+    }}
+    @keyframes pulsePrepAura {{
+        0%, 100% {{ transform: scale(0.9); opacity: 0.5; }}
+        50% {{ transform: scale(1.3); opacity: 0.9; }}
+    }}
+    .prep-cart-bounce {{
+        font-size: 2.3rem;
+        z-index: 2;
+        animation: bounceCartPrep 1.1s infinite ease-in-out;
+        filter: drop-shadow(0 0 12px {"rgba(2, 132, 199, 0.6)" if is_light else "rgba(0, 229, 255, 0.8)"});
+    }}
+    @keyframes bounceCartPrep {{
+        0%, 100% {{ transform: translateY(0) scale(1); }}
+        50% {{ transform: translateY(-12px) scale(1.08); }}
+    }}
+    .prep-status-title {{
+        font-family: 'Rajdhani', sans-serif;
+        font-weight: 700;
+        font-size: 1.3rem;
+        letter-spacing: 0.5px;
+        color: {"#0F172A" if is_light else "#FFFFFF"};
+        margin-bottom: 0.3rem;
+    }}
+    .prep-status-sub {{
+        font-size: 0.86rem;
+        color: {"#64748B" if is_light else "#94A3B8"};
+        margin-bottom: 1.2rem;
+        max-width: 440px;
+        line-height: 1.4;
+    }}
+    .prep-bar-track {{
+        width: 100%;
+        max-width: 380px;
+        height: 7px;
+        background: {"rgba(203, 213, 225, 0.5)" if is_light else "rgba(255, 255, 255, 0.08)"};
+        border-radius: 999px;
+        overflow: hidden;
+        position: relative;
+    }}
+    .prep-bar-shimmer {{
+        width: 45%;
+        height: 100%;
+        background: linear-gradient(90deg, transparent, {"#0284C7" if is_light else "#00E5FF"}, {"#38BDF8" if is_light else "#A855F7"}, transparent);
+        border-radius: 999px;
+        animation: prepShimmerSlide 1.3s infinite ease-in-out;
+    }}
+    @keyframes prepShimmerSlide {{
+        0% {{ transform: translateX(-100%); }}
+        100% {{ transform: translateX(300%); }}
+    }}
+    .export-ready-alert {{
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 0.85rem 1.1rem;
+        border-radius: 10px;
+        background: {"rgba(16, 185, 129, 0.12)" if is_light else "rgba(16, 185, 129, 0.18)"};
+        border: 1px solid {"rgba(16, 185, 129, 0.35)" if is_light else "rgba(16, 185, 129, 0.45)"};
+        color: {"#065F46" if is_light else "#6EE7B7"};
+        margin-bottom: 1rem;
+    }}
+    @media (max-width: 1024px) {{
+        [data-testid="stHorizontalBlock"] {{
+            flex-wrap: wrap !important;
+            gap: 0.75rem !important;
+        }}
+        [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {{
+            min-width: 46% !important;
+            flex: 1 1 46% !important;
+        }}
+    }}
+    @media (max-width: 640px) {{
+        html, body, [data-testid="stAppViewContainer"] {{
+            overflow-x: hidden !important;
+        }}
+        .block-container {{
+            padding: 0.75rem 0.55rem 2rem 0.55rem !important;
+        }}
+        [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {{
+            min-width: 100% !important;
+            flex: 1 1 100% !important;
+        }}
+        .metric-card-box {{
+            padding: 0.85rem !important;
+        }}
+        .metric-value {{
+            font-size: 1.45rem !important;
+        }}
+    }}
+    </style>
+    """
+    st.markdown(css, unsafe_allow_html=True)
+
+
+
+======================================================================
+FILE: src/dashboard/views.py
+======================================================================
+from datetime import datetime, timedelta, date
+import pandas as pd
+import numpy as np
+import plotly.express as px
+import plotly.graph_objects as go
+import streamlit as st
+import streamlit.components.v1 as components
+
+from styles import apply_custom_styles
+from data import (
+    ensure_warehouse_populated,
+    get_pipeline_signal_mtime,
+    get_live_db_watermark,
+    load_aggregated_data,
+    load_order_shipping_summary,
+    load_location_summary,
+    load_incremental_batches,
+    get_available_run_ids,
+    get_pipeline_metadata,
+    format_time_ago,
+)
+from exports import trigger_background_report_precache
+from components import format_compact_number, get_plotly_theme, generate_fast_svg_sparkline, render_kpi_card_html, render_slice_table
+from modals import export_report_modal, confirm_logout_dialog, chart_deep_dive_modal
+
+# --- ZERO-WASTE SIGNAL WATCHER (Checks file mtime + 1-row DB watermark every 5s for Local & Streamlit Cloud) ---
+@st.fragment(run_every=5)
+def watch_pipeline_signal():
+    run_id = st.session_state.get("selected_run_id", "store_v1")
+    current_sig = f"{get_pipeline_signal_mtime()}|{get_live_db_watermark(run_id)}"
+    last_sig = st.session_state.get("last_signal_mtime")
+
+    if last_sig is None:
+        st.session_state.last_signal_mtime = current_sig
+        return
+
+    if current_sig != last_sig:
+        st.session_state.last_signal_mtime = current_sig
+        from data import ensure_dashboard_summary_tables
+        ensure_dashboard_summary_tables(run_id=run_id, force=False)
+        st.session_state.raw_df = load_aggregated_data(current_sig, run_id=run_id)
+        st.session_state.order_df = load_order_shipping_summary(current_sig, run_id=run_id)
+        # Expand "All Time" date range automatically so newly arrived incremental dates are immediately visible
+        if st.session_state.get("date_preset", "All Time") == "All Time":
+            st.session_state.selected_dates = None
+            st.session_state.date_widget_version = st.session_state.get("date_widget_version", 0) + 1
+        st.toast("🚀 Live Sync: New Airflow / Kafka batch detected & loaded!", icon="⚡")
+        st.rerun(scope="app")
+
+
+# --- ISOLATED DASHBOARD FRAGMENTS (ZERO-LATENCY SUB-TREE UPDATES) ---
+@st.fragment
+def render_metrics_cards(filtered_df: pd.DataFrame, order_filtered_df: pd.DataFrame, daily_spark: pd.DataFrame, spark_accent: str):
+    curr_rev = filtered_df['gross_revenue'].sum()
+    curr_items = filtered_df['items_sold'].sum()
+    curr_discount = filtered_df['total_discount'].sum() if 'total_discount' in filtered_df.columns else 0.0
+
+    # Use order-grain summary to avoid category fan-out on orders & shipping
+    if order_filtered_df is not None and not order_filtered_df.empty:
+        curr_orders = int(order_filtered_df['orders_count'].sum())
+        completed_orders = int(order_filtered_df[order_filtered_df['order_status'] == 'completed']['orders_count'].sum())
+        churn_orders = int(order_filtered_df[order_filtered_df['order_status'].isin(['cancelled', 'payment_failed'])]['orders_count'].sum())
+        curr_shipping = float(order_filtered_df['total_shipping'].sum())
+    else:
+        curr_orders = int(filtered_df['orders_count'].sum())
+        completed_orders = int(filtered_df[filtered_df['order_status'] == 'completed']['orders_count'].sum())
+        churn_orders = int(filtered_df[filtered_df['order_status'].isin(['cancelled', 'payment_failed'])]['orders_count'].sum())
+        curr_shipping = 0.0
+
+    curr_aov = (curr_rev / completed_orders) if completed_orders > 0 else 0.0
+    fulfill_rate = (completed_orders / curr_orders * 100) if curr_orders > 0 else 0.0
+    churn_rate = (churn_orders / curr_orders * 100) if curr_orders > 0 else 0.0
+    items_per_order = (curr_items / curr_orders) if curr_orders > 0 else 0.0
+
+    spark_rev = daily_spark['rev'].tail(14).tolist()
+    spark_orders = daily_spark['orders'].tail(14).tolist()
+    spark_items = daily_spark['items'].tail(14).tolist()
+    spark_aov = (daily_spark['rev'] / daily_spark['orders'].replace(0, 1)).tail(14).tolist()
+    spark_fulfill = daily_spark['fulfill_rate'].tail(14).tolist()
+    spark_churn = daily_spark['churn_rate'].tail(14).tolist()
+    spark_shipping = daily_spark['shipping'].tail(14).tolist()
+    spark_discount = daily_spark['discount'].tail(14).tolist()
+
+    is_light = st.session_state.get("theme", "dark") == "light"
+    c_rev = "#0284C7" if is_light else spark_accent
+    c_orders = "#0369A1" if is_light else "#38BDF8"
+    c_items = "#7C3AED" if is_light else "#A855F7"
+    c_aov = "#0284C7" if is_light else spark_accent
+    c_fulfill = "#059669" if is_light else "#10B981"
+    c_churn = "#DC2626" if is_light else "#EF4444"
+    c_shipping = "#D97706" if is_light else "#F59E0B"
+    c_ipo = "#2563EB" if is_light else "#38BDF8"
+
+    # --- UNIFIED STRICTLY EQUAL METRIC CARDS (ROW 1: FINANCIAL) ---
+    kpi_r1_c1, kpi_r1_c2, kpi_r1_c3, kpi_r1_c4 = st.columns(4)
+    with kpi_r1_c1:
+        st.markdown(render_kpi_card_html("Realized Item Revenue", "💰", format_compact_number(curr_rev, is_currency=True), "Completed orders", "up", "EGP Net", spark_rev, c_rev), unsafe_allow_html=True)
+    with kpi_r1_c2:
+        st.markdown(render_kpi_card_html("Total Store Orders", "📦", format_compact_number(curr_orders), f"{format_compact_number(completed_orders)} completed", "up", "Order grain", spark_orders, c_orders), unsafe_allow_html=True)
+    with kpi_r1_c3:
+        st.markdown(render_kpi_card_html("Units Ordered", "🏷️", format_compact_number(curr_items), f"{items_per_order:.1f} items/order", "up", "Line items", spark_items, c_items), unsafe_allow_html=True)
+    with kpi_r1_c4:
+        st.markdown(render_kpi_card_html("Average Order Value", "💳", f"EGP {curr_aov:,.0f}", "Per completed order", "up", "Realized AOV", spark_aov, c_aov), unsafe_allow_html=True)
+
+    st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+
+    # --- UNIFIED STRICTLY EQUAL METRIC CARDS (ROW 2: OPERATIONAL & DISCOUNTS) ---
+    kpi_r2_c1, kpi_r2_c2, kpi_r2_c3, kpi_r2_c4 = st.columns(4)
+    with kpi_r2_c1:
+        st.markdown(render_kpi_card_html("Order Completion Rate", "🚀", f"{fulfill_rate:.1f}%", "Completed status", "up", "Fulfillment", spark_fulfill, c_fulfill), unsafe_allow_html=True)
+    with kpi_r2_c2:
+        st.markdown(render_kpi_card_html("Cancel & Failed Rate", "⚠️", f"{churn_rate:.1f}%", "Cancelled + Failed", "down", "Non-realized", spark_churn, c_churn), unsafe_allow_html=True)
+    with kpi_r2_c3:
+        st.markdown(render_kpi_card_html("Shipping Collected", "🚚", format_compact_number(curr_shipping, is_currency=True), "Order-grain sum", "up", "Logistics EGP", spark_shipping, c_shipping), unsafe_allow_html=True)
+    with kpi_r2_c4:
+        st.markdown(render_kpi_card_html("Total Discount Savings", "🎟️", format_compact_number(curr_discount, is_currency=True), "0%–15% promos", "neutral", "Line discounts", spark_discount, c_ipo), unsafe_allow_html=True)
+
+    st.markdown("<div style='height: 22px;'></div>", unsafe_allow_html=True)
+
+
+@st.cache_data(show_spinner=False)
+def compute_chart_aggregations(
+    signal_mtime: float,
+    run_id: str,
+    start_d: str,
+    end_d: str,
+    cats: tuple,
+    statuses: tuple,
+    payments: tuple,
+    _filtered_df: pd.DataFrame,
+):
+    """A2: Cache chart-level groupby aggregations so button clicks never recompute 43K rows."""
+    daily_agg = _filtered_df.groupby(_filtered_df['full_date'].dt.floor('D')).agg(
+        Revenue=('gross_revenue', 'sum'),
+        Orders=('orders_count', 'sum')
+    ).reset_index()
+    status_counts = _filtered_df.groupby('order_status')['orders_count'].sum().reset_index()
+    cat_agg = _filtered_df.groupby('category').agg(
+        revenue=('gross_revenue', 'sum'),
+        units=('items_sold', 'sum')
+    ).sort_values(by='revenue', ascending=True).tail(8).reset_index()
+    pay_agg = _filtered_df.groupby('payment_method')['orders_count'].sum().reset_index()
+    days_order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    dow_agg = _filtered_df.groupby('day_name')['gross_revenue'].sum().reindex(days_order).fillna(0.0).reset_index()
+    dow_agg.columns = ['Day', 'Revenue']
+    return daily_agg, status_counts, cat_agg, pay_agg, dow_agg
+
+
+@st.fragment
+def render_charts_grid(filtered_df: pd.DataFrame, spark_accent: str, plotly_theme: dict):
+    is_light = st.session_state.get("theme", "dark") == "light"
+    axis_font_color = "#0F172A" if is_light else "#FFFFFF"
+    axis_tick_font = dict(family="Inter", size=11, color=axis_font_color, weight="bold")
+    legend_font = dict(family="Inter", size=11, color=axis_font_color, weight="bold")
+
+    run_id = st.session_state.get("selected_run_id", "store_v1")
+    signal_mtime = f"{get_pipeline_signal_mtime()}|{get_live_db_watermark(run_id)}"
+    s_d, e_d = st.session_state.selected_dates
+    daily_agg, status_counts, cat_agg, pay_agg, dow_agg = compute_chart_aggregations(
+        signal_mtime,
+        run_id,
+        str(min(s_d, e_d)),
+        str(max(s_d, e_d)),
+        tuple(st.session_state.selected_categories or ()),
+        tuple(st.session_state.selected_statuses or ()),
+        tuple(st.session_state.selected_payments or ()),
+        filtered_df,
+    )
+
+    # --- ASYMMETRICAL CHART GRID (ROW 1: DUAL-AXIS TREND + ORDER STATUS) ---
+    grid_r1_c1, grid_r1_c2 = st.columns([7.8, 4.2])
+
+    with grid_r1_c1:
+        with st.container(border=True):
+            h_col, b_col = st.columns([7.2, 4.8])
+            with h_col:
+                st.markdown("<p class='chart-card-title'>📈 Daily Dual-Axis Sales & Orders Trajectory</p>", unsafe_allow_html=True)
+            with b_col:
+                st.markdown("<div class='chart-deepdive-btn'>", unsafe_allow_html=True)
+                if st.button("🔍 Deep Dive", key="btn_deep_trend", help="Deep Dive Daily Trend", width="stretch"):
+                    chart_deep_dive_modal("daily_trend", filtered_df)
+                st.markdown("</div>", unsafe_allow_html=True)
+
+            # Cached daily_agg used directly from compute_chart_aggregations
+            rev_max = float(daily_agg['Revenue'].max()) if not daily_agg.empty else 1.0
+            ord_max = float(daily_agg['Orders'].max()) if not daily_agg.empty else 1.0
+            rev_p95 = float(daily_agg['Revenue'].quantile(0.95)) if len(daily_agg) >= 10 else rev_max
+            ord_p95 = float(daily_agg['Orders'].quantile(0.95)) if len(daily_agg) >= 10 else ord_max
+            has_spike = len(daily_agg) >= 10 and rev_p95 > 0 and rev_max > rev_p95 * 2.5
+
+            if has_spike:
+                y1_top = max(rev_p95 * 1.45, 1.0)
+                y2_top = max(ord_p95 * 1.45, 1.0)
+            else:
+                y1_top = rev_max * 1.15
+                y2_top = ord_max * 1.20
+
+            fig_dual = go.Figure()
+            fig_dual.add_trace(go.Scatter(
+                x=daily_agg['full_date'], y=daily_agg['Revenue'],
+                name='Revenue (EGP)', mode='lines',
+                line=dict(color=spark_accent, width=2.8, shape='spline'),
+                fill='tozeroy', fillcolor=f"rgba({int(spark_accent[1:3],16)}, {int(spark_accent[3:5],16)}, {int(spark_accent[5:7],16)}, 0.12)",
+                hovertemplate="<b>%{x}</b><br><span style='color:" + spark_accent + ";'>● Revenue:</span> EGP %{y:,.2f}<extra></extra>"
+            ))
+            fig_dual.add_trace(go.Scatter(
+                x=daily_agg['full_date'], y=daily_agg['Orders'],
+                name='Orders (#)', mode='lines', yaxis='y2',
+                line=dict(color='#7C3AED' if is_light else '#A855F7', width=2.2, shape='spline'),
+                hovertemplate="<b>%{x}</b><br><span style='color:#A855F7;'>● Orders:</span> %{y:,}<extra></extra>"
+            ))
+            fig_dual.update_layout(
+                paper_bgcolor=plotly_theme['paper_bgcolor'], plot_bgcolor=plotly_theme['plot_bgcolor'],
+                font=plotly_theme['font'], transition=plotly_theme['transition'],
+                xaxis=dict(showgrid=True, gridcolor=plotly_theme['gridcolor'], title=None, tickfont=axis_tick_font, automargin=True),
+                yaxis=dict(showgrid=True, gridcolor=plotly_theme['gridcolor'], tickprefix="EGP ", range=[0, y1_top], title=None, tickfont=axis_tick_font, automargin=True),
+                yaxis2=dict(overlaying='y', side='right', showgrid=False, range=[0, y2_top], title=dict(text="Orders", font=dict(color="#7C3AED" if is_light else "#A855F7", family="Inter", size=11, weight="bold")), tickfont=dict(color="#7C3AED" if is_light else "#A855F7", family="Inter", size=11, weight="bold"), automargin=True),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=legend_font),
+                hoverlabel=plotly_theme['hoverlabel'],
+                margin=dict(l=95, r=85, t=35, b=65), height=330
+            )
+            st.plotly_chart(fig_dual, width="stretch", theme=None, config={'displayModeBar': False, 'responsive': True})
+
+    with grid_r1_c2:
+        with st.container(border=True):
+            h_col, b_col = st.columns([5.0, 7.0])
+            with h_col:
+                st.markdown("<p class='chart-card-title'>📦 Order Status</p>", unsafe_allow_html=True)
+            with b_col:
+                st.markdown("<div class='chart-deepdive-btn'>", unsafe_allow_html=True)
+                if st.button("🔍 Deep Dive", key="btn_deep_status", help="Deep Dive Order Status", width="stretch"):
+                    chart_deep_dive_modal("order_status", filtered_df)
+                st.markdown("</div>", unsafe_allow_html=True)
+
+            # Cached status_counts used directly from compute_chart_aggregations
+            status_colors = {'completed': '#10B981', 'cancelled': '#EF4444', 'payment_failed': '#F59E0B'}
+            slice_border = "#FFFFFF" if is_light else "#0F172A"
+
+            fig_status = go.Figure(go.Pie(
+                labels=status_counts['order_status'],
+                values=status_counts['orders_count'],
+                hole=0.60,
+                rotation=90,
+                pull=[0.02] * len(status_counts),
+                marker=dict(
+                    colors=[status_colors.get(s, '#38BDF8') for s in status_counts['order_status']],
+                    line=dict(color=slice_border, width=2),
+                ),
+                textinfo='percent',
+                textposition='inside',
+                insidetextorientation='horizontal',
+                textfont=dict(color="#FFFFFF", family="Inter", size=12, weight="bold"),
+                hovertemplate="<b>%{label}</b><br>Orders: %{value:,} (%{percent})<extra></extra>"
+            ))
+            fig_status.update_layout(
+                paper_bgcolor=plotly_theme['paper_bgcolor'], plot_bgcolor=plotly_theme['plot_bgcolor'],
+                font=plotly_theme['font'], transition=plotly_theme['transition'],
+                legend=dict(orientation="h", yanchor="top", y=-0.08, xanchor="center", x=0.5, font=legend_font),
+                hoverlabel=plotly_theme['hoverlabel'],
+                margin=dict(l=20, r=20, t=20, b=65), height=330
+            )
+            st.plotly_chart(fig_status, width="stretch", theme=None, config={'displayModeBar': False, 'responsive': True})
+
+    st.markdown("<div style='height: 20px;'></div>", unsafe_allow_html=True)
+
+    # --- ASYMMETRICAL CHART GRID (ROW 2: CATEGORY PERFORMANCE + PAYMENT METHODS) ---
+    grid_r2_c1, grid_r2_c2 = st.columns([7.8, 4.2])
+
+    with grid_r2_c1:
+        with st.container(border=True):
+            h_col, b_col = st.columns([7.2, 4.8])
+            with h_col:
+                st.markdown("<p class='chart-card-title'>🏆 Category Performance & Volume Share</p>", unsafe_allow_html=True)
+            with b_col:
+                st.markdown("<div class='chart-deepdive-btn'>", unsafe_allow_html=True)
+                if st.button("🔍 Deep Dive", key="btn_deep_cat", help="Deep Dive Categories", width="stretch"):
+                    chart_deep_dive_modal("category_perf", filtered_df)
+                st.markdown("</div>", unsafe_allow_html=True)
+
+            # Cached cat_agg used directly from compute_chart_aggregations
+
+            cat_colorscale = [[0, '#0284C7'], [0.5, '#0369A1'], [1, '#0F172A']] if is_light else [[0, '#7928CA'], [0.5, '#00B4D8'], [1, '#00F0FF']]
+
+            fig_cat = go.Figure(go.Bar(
+                x=cat_agg['revenue'],
+                y=cat_agg['category'],
+                orientation='h',
+                marker=dict(
+                    color=cat_agg['units'],
+                    colorscale=cat_colorscale,
+                    line=dict(color=spark_accent, width=1),
+                    colorbar=dict(title=dict(text="Units", font=dict(color=axis_font_color, family="Inter", weight="bold")), tickfont=axis_tick_font, thickness=12)
+                ),
+                hovertemplate="<b>%{y}</b><br>Revenue: EGP %{x:,.2f}<br>Units: %{marker.color:,}<extra></extra>"
+            ))
+            fig_cat.update_layout(
+                paper_bgcolor=plotly_theme['paper_bgcolor'], plot_bgcolor=plotly_theme['plot_bgcolor'],
+                font=plotly_theme['font'], transition=plotly_theme['transition'],
+                xaxis=dict(showgrid=True, gridcolor=plotly_theme['gridcolor'], tickprefix="EGP ", title=None, tickfont=axis_tick_font, automargin=True),
+                yaxis=dict(showgrid=False, title=None, tickfont=dict(color="#0F172A" if is_light else "#FFFFFF", size=11, family="Inter", weight="bold"), automargin=True),
+                hoverlabel=plotly_theme['hoverlabel'],
+                margin=dict(l=195, r=45, t=30, b=60), height=330
+            )
+            st.plotly_chart(fig_cat, width="stretch", theme=None, config={'displayModeBar': False, 'responsive': True})
+
+    with grid_r2_c2:
+        with st.container(border=True):
+            h_col, b_col = st.columns([5.0, 7.0])
+            with h_col:
+                st.markdown("<p class='chart-card-title'>💳 Payment Gateways</p>", unsafe_allow_html=True)
+            with b_col:
+                st.markdown("<div class='chart-deepdive-btn'>", unsafe_allow_html=True)
+                if st.button("🔍 Deep Dive", key="btn_deep_pay", help="Deep Dive Payment Gateways", width="stretch"):
+                    chart_deep_dive_modal("payment_method", filtered_df)
+                st.markdown("</div>", unsafe_allow_html=True)
+
+            # Cached pay_agg used directly from compute_chart_aggregations
+
+            pay_colors = ['#0284C7', '#7C3AED', '#059669', '#D97706', '#DC2626'] if is_light else ['#00F0FF', '#A855F7', '#10B981', '#F59E0B', '#F43F5E']
+            slice_border = "#FFFFFF" if is_light else "#0F172A"
+
+            fig_pay = go.Figure(go.Pie(
+                labels=pay_agg['payment_method'],
+                values=pay_agg['orders_count'],
+                hole=0.60,
+                rotation=90,
+                pull=[0.02] * len(pay_agg),
+                marker=dict(colors=pay_colors[:len(pay_agg)], line=dict(color=slice_border, width=2)),
+                textinfo='percent',
+                textposition='inside',
+                insidetextorientation='horizontal',
+                textfont=dict(color="#FFFFFF", family="Inter", size=12, weight="bold"),
+                hovertemplate="<b>%{label}</b><br>Transactions: %{value:,} (%{percent})<extra></extra>"
+            ))
+            fig_pay.update_layout(
+                paper_bgcolor=plotly_theme['paper_bgcolor'], plot_bgcolor=plotly_theme['plot_bgcolor'],
+                font=plotly_theme['font'], transition=plotly_theme['transition'],
+                legend=dict(orientation="h", yanchor="top", y=-0.08, xanchor="center", x=0.5, font=legend_font),
+                hoverlabel=plotly_theme['hoverlabel'],
+                margin=dict(l=20, r=20, t=20, b=65), height=330
+            )
+            st.plotly_chart(fig_pay, width="stretch", theme=None, config={'displayModeBar': False, 'responsive': True})
+
+    st.markdown("<div style='height: 20px;'></div>", unsafe_allow_html=True)
+
+    # --- ROW 3: DAY-OF-WEEK PURCHASING ACTIVITY (FULL-WIDTH CONTAINER) ---
+    with st.container(border=True):
+        h_col, b_col = st.columns([8.0, 4.0])
+        with h_col:
+            st.markdown("<p class='chart-card-title'>📅 Day-of-Week Purchasing Velocity & Peak Activity</p>", unsafe_allow_html=True)
+        with b_col:
+            st.markdown("<div class='chart-deepdive-btn'>", unsafe_allow_html=True)
+            if st.button("🔍 Deep Dive", key="btn_deep_dow", help="Deep Dive Day-of-Week", width="stretch"):
+                chart_deep_dive_modal("day_of_week", filtered_df)
+            st.markdown("</div>", unsafe_allow_html=True)
+
+        # Cached dow_agg used directly from compute_chart_aggregations
+
+        peak_rev = dow_agg['Revenue'].max()
+        if is_light:
+            dow_colors = ["#0284C7" if r == peak_rev else "#CBD5E1" for r in dow_agg['Revenue']]
+        else:
+            dow_colors = [spark_accent if r == peak_rev else (f"rgba({int(spark_accent[1:3],16)}, {int(spark_accent[3:5],16)}, {int(spark_accent[5:7],16)}, 0.35)") for r in dow_agg['Revenue']]
+
+        fig_dow = go.Figure(go.Bar(
+            x=dow_agg['Day'], y=dow_agg['Revenue'],
+            marker=dict(color=dow_colors, line=dict(color=spark_accent, width=1)),
+            hovertemplate="<b>%{x}</b><br>Revenue: EGP %{y:,.2f}<extra></extra>"
+        ))
+        dow_max = float(dow_agg['Revenue'].max()) if not dow_agg.empty else 1.0
+        fig_dow.update_layout(
+            paper_bgcolor=plotly_theme['paper_bgcolor'], plot_bgcolor=plotly_theme['plot_bgcolor'],
+            font=plotly_theme['font'], transition=plotly_theme['transition'],
+            xaxis=dict(showgrid=False, title=dict(text="Day of Week", font=dict(color=axis_font_color, family="Inter", size=12, weight="bold"), standoff=22), tickfont=dict(color="#0F172A" if is_light else "#FFFFFF", size=11, family="Inter", weight="bold"), automargin=True),
+            yaxis=dict(showgrid=True, gridcolor=plotly_theme['gridcolor'], tickprefix="EGP ", range=[0, dow_max * 1.15], title=dict(text="Realized Revenue (EGP)", font=dict(color=axis_font_color, family="Inter", size=12, weight="bold"), standoff=16), tickfont=axis_tick_font, automargin=True),
+            hoverlabel=plotly_theme['hoverlabel'],
+            margin=dict(l=95, r=35, t=30, b=65), height=280
+        )
+        st.plotly_chart(fig_dow, width="stretch", theme=None, config={'displayModeBar': False, 'responsive': True})
+
+    st.markdown("<div style='height: 20px;'></div>", unsafe_allow_html=True)
+
+    # --- ROW 4: TOP CITIES (dim_location) & COMPACT INCREMENTAL BATCH LEDGER ---
+    run_id = st.session_state.get("selected_run_id", "store_v1")
+    signal_mtime = f"{get_pipeline_signal_mtime()}|{get_live_db_watermark(run_id)}"
+    s_d, e_d = st.session_state.selected_dates
+    loc_df = load_location_summary(
+        signal_mtime,
+        run_id=run_id,
+        start_date=str(min(s_d, e_d)),
+        end_date=str(max(s_d, e_d)),
+        categories=tuple(st.session_state.selected_categories or ()),
+        statuses=tuple(st.session_state.selected_statuses or ()),
+        payments=tuple(st.session_state.selected_payments or ()),
+    )
+    batch_df = load_incremental_batches(signal_mtime, run_id=run_id)
+    meta = get_pipeline_metadata(signal_mtime, run_id=run_id)
+
+    geo_col, batch_col = st.columns([1.2, 1.0])
+    with geo_col:
+        with st.container(border=True):
+            gh_col, gb_col = st.columns([6.8, 5.2])
+            with gh_col:
+                st.markdown("<p class='chart-card-title'>🌍 Top Cities by Realized Revenue (DimLocation)</p>", unsafe_allow_html=True)
+            with gb_col:
+                st.markdown("<div class='chart-deepdive-btn'>", unsafe_allow_html=True)
+                if st.button("🔍 Deep Dive", key="btn_deep_top_cities", help="Deep Dive Top Cities by Realized Revenue", width="stretch"):
+                    chart_deep_dive_modal("top_cities", loc_df if loc_df is not None else pd.DataFrame())
+                st.markdown("</div>", unsafe_allow_html=True)
+            if loc_df is not None and not loc_df.empty:
+                top_cities = loc_df.head(10).sort_values("realized_revenue", ascending=True)
+                fig_loc = go.Figure(go.Bar(
+                    x=top_cities["realized_revenue"],
+                    y=top_cities["city"],
+                    orientation="h",
+                    marker=dict(color=spark_accent, opacity=0.88),
+                    hovertemplate="<b>%{y}</b><br>Revenue: EGP %{x:,.2f}<extra></extra>",
+                ))
+                fig_loc.update_layout(
+                    paper_bgcolor=plotly_theme['paper_bgcolor'], plot_bgcolor=plotly_theme['plot_bgcolor'],
+                    font=plotly_theme['font'], transition=plotly_theme['transition'],
+                    xaxis=dict(showgrid=True, gridcolor=plotly_theme['gridcolor'], tickprefix="EGP ", tickfont=axis_tick_font),
+                    yaxis=dict(showgrid=False, tickfont=axis_tick_font, automargin=True),
+                    hoverlabel=plotly_theme['hoverlabel'],
+                    margin=dict(l=20, r=20, t=15, b=35), height=300,
+                )
+                st.plotly_chart(fig_loc, width="stretch", theme=None, config={'displayModeBar': False, 'responsive': True})
+            else:
+                st.info("No city records match the current filter selection.")
+
+    with batch_col:
+        with st.container(border=True):
+            bh_col, bb_col = st.columns([6.8, 5.2])
+            with bh_col:
+                st.markdown("<p class='chart-card-title'>⚡ Airflow &amp; Kafka Incremental Batch Ledger</p>", unsafe_allow_html=True)
+            with bb_col:
+                st.markdown("<div class='chart-deepdive-btn'>", unsafe_allow_html=True)
+                if st.button("🔍 Deep Dive", key="btn_deep_batch_ledger", help="Deep Dive Incremental Batch Ledger", width="stretch"):
+                    chart_deep_dive_modal("batch_ledger", filtered_df)
+                st.markdown("</div>", unsafe_allow_html=True)
+            card_bg = "#F8FAFC" if is_light else "rgba(15, 23, 42, 0.72)"
+            card_bd = "#CBD5E1" if is_light else "rgba(0, 240, 255, 0.22)"
+            lbl_col = "#475569" if is_light else "#94A3B8"
+            val_col = "#0F172A" if is_light else "#F8FAFC"
+            st.markdown(f"""
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); gap:8px; margin-bottom:12px; width:100%; box-sizing:border-box;">
+              <div style="padding:10px; border-radius:10px; background:{card_bg}; border:1px solid {card_bd}; min-width:0; overflow:hidden;">
+                <div style="font-size:10.5px; font-weight:700; color:{lbl_col}; text-transform:uppercase; line-height:1.25;">Warehouse Status</div>
+                <div style="font-size:13.5px; font-weight:800; color:#10B981; margin-top:4px; word-break:break-word;">● {meta.get('status', 'ACTIVE')}</div>
+              </div>
+              <div style="padding:10px; border-radius:10px; background:{card_bg}; border:1px solid {card_bd}; min-width:0; overflow:hidden;">
+                <div style="font-size:10.5px; font-weight:700; color:{lbl_col}; text-transform:uppercase; line-height:1.25;">Fact Rows</div>
+                <div style="font-size:14.5px; font-weight:800; color:{val_col}; margin-top:4px;">{meta.get('records_processed', 0):,}</div>
+              </div>
+              <div style="padding:10px; border-radius:10px; background:{card_bg}; border:1px solid {card_bd}; min-width:0; overflow:hidden;">
+                <div style="font-size:10.5px; font-weight:700; color:{lbl_col}; text-transform:uppercase; line-height:1.25;">Committed Batches</div>
+                <div style="font-size:14.5px; font-weight:800; color:{val_col}; margin-top:4px;">{meta.get('batch_count', 0):,}</div>
+              </div>
+            </div>
+            """, unsafe_allow_html=True)
+            if batch_df is not None and not batch_df.empty:
+                st.dataframe(batch_df, use_container_width=True, height=215, hide_index=True)
+            else:
+                st.info("Baseline loaded. Trigger Airflow incremental DAG or Kafka consumer to stream new batches here.")
+
+
+# --- ENTERPRISE DASHBOARD ---
+def render_main_dashboard():
+    apply_custom_styles(view_mode="dashboard")
+    is_light = st.session_state.get("theme", "dark") == "light"
+    plotly_theme = get_plotly_theme()
+
+    # Zero-waste background signal watcher (checks file mtime only, 0 DB load)
+    watch_pipeline_signal()
+
+    run_id = st.session_state.get("selected_run_id", "store_v1")
+    signal_mtime = f"{get_pipeline_signal_mtime()}|{get_live_db_watermark(run_id)}"
+
+    # 1. In-Memory Session State Storage (st.session_state.raw_df) & Event-Driven Signal Check
+    if "raw_df" not in st.session_state or st.session_state.raw_df is None or st.session_state.raw_df.empty:
+        ensure_warehouse_populated(run_id=run_id)
+        signal_mtime = f"{get_pipeline_signal_mtime()}|{get_live_db_watermark(run_id)}"
+        st.session_state.raw_df = load_aggregated_data(signal_mtime, run_id=run_id)
+        st.session_state.order_df = load_order_shipping_summary(signal_mtime, run_id=run_id)
+        st.session_state.last_signal_mtime = signal_mtime
+    else:
+        if st.session_state.last_signal_mtime is not None and signal_mtime != st.session_state.last_signal_mtime:
+            st.session_state.last_signal_mtime = signal_mtime
+            st.session_state.raw_df = load_aggregated_data(signal_mtime, run_id=run_id)
+            st.session_state.order_df = load_order_shipping_summary(signal_mtime, run_id=run_id)
+            st.toast("🚀 Live Sync: New sales batch loaded seamlessly!", icon="🔔")
+
+    df_raw = st.session_state.raw_df
+    order_raw = st.session_state.get("order_df")
+    if df_raw is None or df_raw.empty:
+        st.warning("No data found in warehouse.fact_sales. Run load_store_data.py and build_warehouse.py first.")
+        return
+
+    min_date = df_raw['full_date'].min().date()
+    max_date = df_raw['full_date'].max().date()
+
+    all_categories = sorted(df_raw['category'].dropna().unique().tolist())
+    all_statuses = sorted(df_raw['order_status'].dropna().unique().tolist())
+    all_payments = sorted(df_raw['payment_method'].dropna().unique().tolist())
+
+    if st.session_state.selected_dates is None:
+        st.session_state.selected_dates = (min_date, max_date)
+    if st.session_state.selected_categories is None:
+        st.session_state.selected_categories = all_categories
+    if st.session_state.selected_statuses is None:
+        st.session_state.selected_statuses = all_statuses
+    if st.session_state.selected_payments is None:
+        st.session_state.selected_payments = all_payments
+
+    if "date_widget_version" not in st.session_state:
+        st.session_state.date_widget_version = 0
+
+    def apply_date_preset(p_start, p_end, p_name):
+        st.session_state.selected_dates = (p_start, p_end)
+        st.session_state.date_preset = p_name
+        st.session_state.date_widget_version += 1
+
+    # --- PERSISTENT GLASSMORPHISM SIDEBAR ---
+    with st.sidebar:
+        if is_light:
+            st.markdown("""
+            <style>
+            /* Direct Sidebar Light Mode Widget Overrides */
+            [data-testid="stSidebar"] [data-testid="stDateInput"] div,
+            [data-testid="stSidebar"] [data-testid="stDateInputField"] {
+                background-color: #FFFFFF !important;
+                background: #FFFFFF !important;
+                border-color: #CBD5E1 !important;
+            }
+            [data-testid="stSidebar"] [data-testid="stDateInputCalendarButton"],
+            [data-testid="stSidebar"] [data-testid="stDateInputCalendarButton"] button,
+            [data-testid="stSidebar"] [data-testid="stDateInput"] button[aria-label*='date' i] {
+                background: transparent !important;
+                background-color: transparent !important;
+                border: none !important;
+                box-shadow: none !important;
+            }
+            [data-testid="stSidebar"] [data-testid="stMultiSelect"] div,
+            [data-testid="stSidebar"] [data-testid="stMultiSelectTagsContainer"],
+            [data-testid="stSidebar"] [data-baseweb="select"] div {
+                background-color: #FFFFFF !important;
+                background: #FFFFFF !important;
+                border-color: #CBD5E1 !important;
+            }
+            [data-testid="stSidebar"] [data-tag],
+            [data-testid="stSidebar"] span[data-tag],
+            [data-testid="stSidebar"] [data-baseweb="tag"] {
+                background-color: #F1F5F9 !important;
+                background: #F1F5F9 !important;
+                border: 1px solid #CBD5E1 !important;
+                border-radius: 6px !important;
+                color: #0F172A !important;
+            }
+            [data-testid="stSidebar"] [data-tag] span,
+            [data-testid="stSidebar"] [data-baseweb="tag"] span {
+                color: #0F172A !important;
+                -webkit-text-fill-color: #0F172A !important;
+                font-weight: 700 !important;
+            }
+            [data-testid="stSidebar"] [data-tag] button,
+            [data-testid="stSidebar"] [data-baseweb="tag"] button {
+                background: transparent !important;
+                border: none !important;
+                color: #0F172A !important;
+            }
+            /* Prevent transparent bounding box path from becoming solid black */
+            [data-testid="stSidebar"] svg path[fill="none"] {
+                fill: none !important;
+                display: none !important;
+            }
+            [data-testid="stSidebar"] svg {
+                color: #0F172A !important;
+                fill: currentColor !important;
+            }
+            [data-testid="stSidebar"] svg path:not([fill="none"]) {
+                fill: #0F172A !important;
+            }
+            [data-testid="stSidebar"] [data-tag] button:hover svg path:not([fill="none"]) {
+                fill: #DC2626 !important;
+            }
+            [data-testid="stSidebar"] [data-testid="stMultiSelect"] button,
+            [data-testid="stSidebar"] [data-testid="stDateInputCalendarButton"],
+            [data-testid="stSidebar"] [data-testid="stDateInputCalendarButton"] button {
+                background: transparent !important;
+                border: none !important;
+            }
+            </style>
+            """, unsafe_allow_html=True)
+
+        # Top Sidebar Header with Adjacent LOGOUT button
+        top_sb_c1, top_sb_c2 = st.columns([6, 4])
+        with top_sb_c1:
+            st.markdown(f"""
+            <div style='display: flex; align-items: center; gap: 8px; margin-top: 4px;'>
+                <span class='header-cart-icon' style='font-size: 1.3rem;'>🛒</span>
+                <h3 style='font-family: Orbitron; font-size: 1.05rem; margin: 0; color: {"#0284C7" if is_light else "#00F0FF"};'>Filters</h3>
+            </div>
+            """, unsafe_allow_html=True)
+        with top_sb_c2:
+            st.markdown("<div class='logout-btn-container'>", unsafe_allow_html=True)
+            if st.button("LOGOUT", key="sb_logout_btn", width="stretch"):
+                confirm_logout_dialog()
+            st.markdown("</div>", unsafe_allow_html=True)
+
+        st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
+
+        # Prominent Reset All Filters Button
+        st.markdown("<div class='reset-btn-container'>", unsafe_allow_html=True)
+        if st.button("🔄 Reset All Filters", key="btn_reset_all_filters", width="stretch", help="Reset date range, categories, status and payments to show full data"):
+            st.session_state.selected_dates = (min_date, max_date)
+            st.session_state.date_preset = "All Time"
+            st.session_state.selected_categories = list(all_categories)
+            for c in all_categories:
+                st.session_state[f"cat_cb_{c}"] = True
+            st.session_state.selected_statuses = list(all_statuses)
+            st.session_state.selected_payments = list(all_payments)
+            st.session_state.date_widget_version += 1
+            st.session_state.filter_version += 1
+            st.rerun()
+        st.markdown("</div>", unsafe_allow_html=True)
+
+        st.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
+
+        # Vertically Stacked Date Range Inputs
+        st.markdown(f"<p style='font-family: Rajdhani; font-weight: 700; font-size: 0.9rem; text-transform: uppercase; margin-bottom: 4px; color: {'#0F172A' if is_light else '#00F0FF'};'>📅 Date Range</p>", unsafe_allow_html=True)
+        cur_start, cur_end = st.session_state.selected_dates
+        cur_v = st.session_state.date_widget_version
+
+        new_start = st.date_input("From Date", value=cur_start, min_value=min_date, max_value=max_date, key=f"sb_start_date_{cur_v}")
+        new_end = st.date_input("To Date", value=cur_end, min_value=min_date, max_value=max_date, key=f"sb_end_date_{cur_v}")
+
+        if (new_start, new_end) != (cur_start, cur_end):
+            st.session_state.selected_dates = (new_start, new_end)
+            st.session_state.date_preset = "Custom"
+            st.rerun()
+
+        st.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
+
+        # Power BI-style Compact Checkbox List for Categories
+        with st.expander("🏷️ Product Categories", expanded=False):
+            if st.button("Select All Categories", key="btn_sel_all_cats", width="stretch"):
+                st.session_state.selected_categories = list(all_categories)
+                for c in all_categories:
+                    st.session_state[f"cat_cb_{c}"] = True
+                st.rerun()
+
+            st.markdown("<div style='height: 4px;'></div>", unsafe_allow_html=True)
+
+            new_selected_cats = []
+            for cat in all_categories:
+                cb_key = f"cat_cb_{cat}"
+                if cb_key not in st.session_state:
+                    st.session_state[cb_key] = cat in st.session_state.selected_categories
+                if st.checkbox(cat, key=cb_key):
+                    new_selected_cats.append(cat)
+
+            st.session_state.selected_categories = new_selected_cats
+
+        st.markdown("<div style='height: 6px;'></div>", unsafe_allow_html=True)
+
+        # Order Status Filter
+        sb_st_col1, sb_st_col2 = st.columns([6, 4])
+        with sb_st_col1:
+            st.markdown(f"<p style='font-family: Rajdhani; font-weight: 700; font-size: 0.88rem; text-transform: uppercase; margin: 4px 0 0 0; color: {'#0F172A' if is_light else '#00F0FF'};'>📦 Order Status</p>", unsafe_allow_html=True)
+        with sb_st_col2:
+            if st.button("Select All", key=f"btn_sel_stat_{st.session_state.filter_version}", width="stretch"):
+                st.session_state.selected_statuses = list(all_statuses)
+                st.session_state.filter_version += 1
+                st.rerun()
+
+        st.session_state.selected_statuses = st.multiselect(
+            "Order Status",
+            options=all_statuses,
+            default=st.session_state.selected_statuses,
+            key=f"sb_status_{st.session_state.filter_version}",
+            label_visibility="collapsed"
+        )
+
+        st.markdown("<div style='height: 6px;'></div>", unsafe_allow_html=True)
+
+        # Payment Method Filter
+        sb_pm_col1, sb_pm_col2 = st.columns([6, 4])
+        with sb_pm_col1:
+            st.markdown(f"<p style='font-family: Rajdhani; font-weight: 700; font-size: 0.88rem; text-transform: uppercase; margin: 4px 0 0 0; color: {'#0F172A' if is_light else '#00F0FF'};'>💳 Payment Methods</p>", unsafe_allow_html=True)
+        with sb_pm_col2:
+            if st.button("Select All", key=f"btn_sel_pay_{st.session_state.filter_version}", width="stretch"):
+                st.session_state.selected_payments = list(all_payments)
+                st.session_state.filter_version += 1
+                st.rerun()
+
+        st.session_state.selected_payments = st.multiselect(
+            "Payment Methods",
+            options=all_payments,
+            default=st.session_state.selected_payments,
+            key=f"sb_payment_{st.session_state.filter_version}",
+            label_visibility="collapsed"
+        )
+
+    # In-Memory Fast Vectorized Boolean Filtering (Pure RAM, Zero DB / Disk Calls)
+    s_date, e_date = st.session_state.selected_dates
+    if s_date > e_date:
+        s_date, e_date = e_date, s_date
+    start_ts = pd.Timestamp(s_date)
+    end_ts = pd.Timestamp(e_date) + pd.Timedelta(days=1)
+
+    selected_cats = st.session_state.selected_categories if st.session_state.selected_categories is not None else []
+    selected_statuses = st.session_state.selected_statuses if st.session_state.selected_statuses is not None else []
+    selected_payments = st.session_state.selected_payments if st.session_state.selected_payments is not None else []
+
+    filtered_df = df_raw[
+        (df_raw['category'].isin(selected_cats)) &
+        (df_raw['full_date'] >= start_ts) &
+        (df_raw['full_date'] < end_ts) &
+        (df_raw['order_status'].isin(selected_statuses)) &
+        (df_raw['payment_method'].isin(selected_payments))
+    ]
+
+    # --- TOP HEADER ROW (With Neon Cart Icon & Theme Toggle) ---
+    h_col1, h_col2 = st.columns([5.0, 5.0])
+    with h_col1:
+        st.markdown("""
+        <div>
+            <h2 class='portal-title'><span class='header-cart-icon'>🛒</span> E-commerce Analytics Portal</h2>
+            <p class='portal-subtitle'>Enterprise Executive Dashboard & In-Memory Data Engine</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with h_col2:
+        top_btn_col1, top_btn_col2 = st.columns([1.6, 2.4])
+        with top_btn_col1:
+            st.markdown("<div class='theme-toggle-btn'>", unsafe_allow_html=True)
+            toggle_label = "☀️ Light" if st.session_state.theme == "dark" else "🌙 Dark"
+            if st.button(toggle_label, key="btn_theme_toggle", width="stretch", help="Toggle between Dark Holographic and Corporate Light mode"):
+                st.session_state.theme = "light" if st.session_state.theme == "dark" else "dark"
+                st.rerun()
+            st.markdown("</div>", unsafe_allow_html=True)
+
+        with top_btn_col2:
+            st.markdown("<div class='header-download-btn'>", unsafe_allow_html=True)
+            if st.button("📥 Download Report", key="btn_top_report", type="primary", width="stretch"):
+                st.session_state['export_cycle'] = st.session_state.get('export_cycle', 0) + 1
+                is_full = (len(filtered_df) == len(df_raw))
+                export_report_modal(filtered_df, is_full)
+            st.markdown("</div>", unsafe_allow_html=True)
+
+    st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+
+    # D4: Live Sync Status Strip at top of dashboard (latest Airflow/Kafka batch & time ago)
+    _batches_top = load_incremental_batches(signal_mtime, run_id=run_id)
+    if _batches_top is not None and not _batches_top.empty:
+        _last_b = _batches_top.iloc[0]
+        _b_id = _last_b.get("batch_id", "baseline")
+        _b_time = format_time_ago(pd.to_datetime(_last_b.get("loaded_at_utc")).to_pydatetime()) if pd.notnull(_last_b.get("loaded_at_utc")) else "Active"
+        _sync_text = f"Last Batch: <b>{_b_id}</b> · {_b_time} · Run: <b>{run_id}</b>"
+    else:
+        _meta_top = get_pipeline_metadata(signal_mtime, run_id=run_id)
+        _b_time = format_time_ago(_meta_top.get("last_sync")) if _meta_top else "Active"
+        _sync_text = f"Baseline Active: <b>{run_id}</b> · Synced {_b_time}"
+
+    _strip_bg = "#F0F9FF" if is_light else "rgba(15, 23, 42, 0.72)"
+    _strip_bd = "#BAE6FD" if is_light else "rgba(0, 240, 255, 0.25)"
+    _strip_txt = "#0F172A" if is_light else "#E2E8F0"
+    st.markdown(f"""
+    <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; padding:8px 14px; margin-bottom:10px;
+         border-radius:12px; background:{_strip_bg}; border:1px solid {_strip_bd}; color:{_strip_txt}; font-size:12.5px;">
+      <div style="display:flex; align-items:center; gap:8px;">
+        <span style="width:9px; height:9px; border-radius:50%; background:#10B981; box-shadow:0 0 8px #10B981; display:inline-block;"></span>
+        <span><b>Live Sync Active</b> · {_sync_text}</span>
+      </div>
+      <span style="font-size:11.5px; color:{'#0369A1' if is_light else '#38BDF8'}; font-weight:700;">Auto-updates on Airflow / Kafka commit</span>
+    </div>
+    """, unsafe_allow_html=True)
+
+    # --- TOP QUICK-FILTER PRESETS BAR ---
+    p_col1, p_col2, p_col3, p_col4, p_col5, p_col6 = st.columns([1, 1, 1, 1, 1.2, 3.8])
+    with p_col1:
+        if st.button("7D", key="btn_preset_7d", width="stretch"):
+            apply_date_preset(max(min_date, max_date - timedelta(days=7)), max_date, "7D")
+            st.rerun()
+    with p_col2:
+        if st.button("30D", key="btn_preset_30d", width="stretch"):
+            apply_date_preset(max(min_date, max_date - timedelta(days=30)), max_date, "30D")
+            st.rerun()
+    with p_col3:
+        if st.button("QTD", key="btn_preset_qtd", width="stretch"):
+            quarter_month = ((max_date.month - 1) // 3) * 3 + 1
+            apply_date_preset(date(max_date.year, quarter_month, 1), max_date, "QTD")
+            st.rerun()
+    with p_col4:
+        if st.button("YTD", key="btn_preset_ytd", width="stretch"):
+            apply_date_preset(date(max_date.year, 1, 1), max_date, "YTD")
+            st.rerun()
+    with p_col5:
+        if st.button("All Time", key="btn_preset_all", width="stretch"):
+            apply_date_preset(min_date, max_date, "All Time")
+            st.rerun()
+    with p_col6:
+        cat_badge = "All" if len(st.session_state.selected_categories) == len(all_categories) else f"{len(st.session_state.selected_categories)} selected"
+        status_badge = "All" if len(st.session_state.selected_statuses) == len(all_statuses) else f"{len(st.session_state.selected_statuses)} selected"
+        start_fmt = st.session_state.selected_dates[0].strftime('%Y-%m-%d')
+        end_fmt = st.session_state.selected_dates[1].strftime('%Y-%m-%d') if len(st.session_state.selected_dates) > 1 else start_fmt
+        st.markdown(f"""
+        <div style='display: flex; align-items: center; justify-content: flex-end; height: 100%;'>
+            <span style='font-size: 0.78rem; color: #64748B; margin-right: 6px;'>ACTIVE:</span>
+            <span class='filter-chip'>📅 {start_fmt} → {end_fmt}</span>
+            <span class='filter-chip'>🏷️ {cat_badge}</span>
+            <span class='filter-chip'>📦 {status_badge}</span>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+
+    # Filter order-grain summary to match date, status, and payment selections
+    order_filtered_df = pd.DataFrame()
+    if order_raw is not None and not order_raw.empty:
+        order_filtered_df = order_raw[
+            (order_raw['full_date'] >= start_ts) &
+            (order_raw['full_date'] < end_ts) &
+            (order_raw['order_status'].isin(selected_statuses)) &
+            (order_raw['payment_method'].isin(selected_payments))
+        ]
+
+    # True daily sparkline series (zero artificial multipliers)
+    line_daily = filtered_df.groupby(filtered_df['full_date'].dt.floor('D')).agg(
+        rev=('gross_revenue', 'sum'),
+        items=('items_sold', 'sum'),
+        discount=('total_discount', 'sum') if 'total_discount' in filtered_df.columns else ('gross_revenue', lambda s: 0.0),
+    )
+    if order_filtered_df is not None and not order_filtered_df.empty:
+        o_day = order_filtered_df.copy()
+        o_day['day'] = o_day['full_date'].dt.floor('D')
+        o_day['comp'] = o_day['orders_count'].where(o_day['order_status'] == 'completed', 0)
+        o_day['churn'] = o_day['orders_count'].where(o_day['order_status'].isin(['cancelled', 'payment_failed']), 0)
+        ord_daily = o_day.groupby('day').agg(
+            orders=('orders_count', 'sum'),
+            shipping=('total_shipping', 'sum'),
+            comp=('comp', 'sum'),
+            churn=('churn', 'sum'),
+        )
+        ord_daily['fulfill_rate'] = (ord_daily['comp'] / ord_daily['orders'].replace(0, 1)) * 100.0
+        ord_daily['churn_rate'] = (ord_daily['churn'] / ord_daily['orders'].replace(0, 1)) * 100.0
+        daily_spark = line_daily.join(ord_daily, how='left').fillna(0.0).tail(14)
+    else:
+        daily_spark = line_daily.assign(orders=0, shipping=0.0, fulfill_rate=0.0, churn_rate=0.0).tail(14)
+
+    spark_accent = "#0284C7" if is_light else "#00F0FF"
+
+    # Render isolated fragments
+    render_metrics_cards(filtered_df, order_filtered_df, daily_spark, spark_accent)
+    render_charts_grid(filtered_df, spark_accent, plotly_theme)
+
+
+
+
