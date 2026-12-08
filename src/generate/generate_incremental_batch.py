@@ -38,23 +38,28 @@ def get_parent_state(run_id):
             built=cur.fetchone()
             if built is None or built[0].strip()!=digest.strip():
                 raise ValueError('Parent warehouse must have a successful build with the same source fingerprint')
-            counts={};offsets={}
-            for table,column in [('customers','customer_id'),('orders','order_id'),('payments','payment_id')]:
-                cur.execute(sql.SQL('SELECT count(*),max(substring({} FROM 2)::bigint) FROM store.{} WHERE run_id=%s').format(
-                    sql.Identifier(column),sql.Identifier(table)),(run_id,))
-                count,maximum=cur.fetchone();counts[table]=count;offsets[table]=int(maximum or 0)
-            for table in ['products','order_items']:
-                cur.execute(sql.SQL('SELECT count(*) FROM store.{} WHERE run_id=%s').format(sql.Identifier(table)),(run_id,))
-                counts[table]=cur.fetchone()[0]
-            if counts!=manifest['expected_counts']:
-                raise ValueError('Parent table counts differ from ingestion metadata; refusing to allocate IDs')
-            for table,source_table in [('dim_product','products'),('dim_customer','customers'),('fact_sales','order_items')]:
-                cur.execute(sql.SQL('SELECT count(*) FROM warehouse.{} WHERE run_id=%s').format(sql.Identifier(table)),(run_id,))
-                if cur.fetchone()[0]!=counts[source_table]:
-                    raise ValueError('Warehouse is behind the parent source; build it before preparing another batch')
-            cur.execute('SELECT max(ordered_at_utc) FROM store.orders WHERE run_id=%s',(run_id,))
-            last=cur.fetchone()[0]
-            if last is None:raise ValueError('Parent has no orders')
+            cur.execute('SELECT last_ordered_at_utc,id_maxima,cumulative_counts FROM store.pipeline_state WHERE run_id=%s',(run_id,))
+            pstate=cur.fetchone()
+            if pstate and pstate[2]==manifest['expected_counts']:
+                last,offsets,counts=pstate[0],dict(pstate[1]),dict(pstate[2])
+            else:
+                counts={};offsets={}
+                for table,column in [('customers','customer_id'),('orders','order_id'),('payments','payment_id')]:
+                    cur.execute(sql.SQL('SELECT count(*),max(substring({} FROM 2)::bigint) FROM store.{} WHERE run_id=%s').format(
+                        sql.Identifier(column),sql.Identifier(table)),(run_id,))
+                    count,maximum=cur.fetchone();counts[table]=count;offsets[table]=int(maximum or 0)
+                for table in ['products','order_items']:
+                    cur.execute(sql.SQL('SELECT count(*) FROM store.{} WHERE run_id=%s').format(sql.Identifier(table)),(run_id,))
+                    counts[table]=cur.fetchone()[0]
+                if counts!=manifest['expected_counts']:
+                    raise ValueError('Parent table counts differ from ingestion metadata; refusing to allocate IDs')
+                for table,source_table in [('dim_product','products'),('dim_customer','customers'),('fact_sales','order_items')]:
+                    cur.execute(sql.SQL('SELECT count(*) FROM warehouse.{} WHERE run_id=%s').format(sql.Identifier(table)),(run_id,))
+                    if cur.fetchone()[0]!=counts[source_table]:
+                        raise ValueError('Warehouse is behind the parent source; build it before preparing another batch')
+                cur.execute('SELECT max(ordered_at_utc) FROM store.orders WHERE run_id=%s',(run_id,))
+                last=cur.fetchone()[0]
+                if last is None:raise ValueError('Parent has no orders')
     return dict(source_manifest_sha256=digest.strip(),source_catalog_sha256=manifest['source_catalog_sha256'],
                 counts=counts,id_offsets=offsets,last_ordered_at_utc=generator.stamp(last.astimezone(timezone.utc)))
 

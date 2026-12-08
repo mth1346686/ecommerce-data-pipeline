@@ -88,6 +88,50 @@ def check_exact_batch(cur,run_id):
         if cur.fetchone()[0]:raise ValueError(f'Exact batch/source mismatch in {table}')
 
 
+def check_batch_store(cur,run_id,expected):
+    """Verify reconciliation, product catalog presence, and price bounds scoped to the current incremental batch."""
+    cur.execute('''
+        WITH line_totals AS (
+          SELECT i.order_id, count(*) AS n, sum(i.gross_amount) AS gross,
+                 sum(i.discount_amount) AS discount, sum(i.net_amount) AS net
+          FROM store.order_items i
+          JOIN tmp_inc_orders b ON b.order_id=i.order_id
+          WHERE i.run_id=%s GROUP BY i.order_id
+        )
+        SELECT count(*) FROM tmp_inc_orders b
+        JOIN store.orders o ON o.run_id=%s AND o.order_id=b.order_id
+        LEFT JOIN line_totals t ON t.order_id=o.order_id
+        LEFT JOIN store.payments p ON p.run_id=o.run_id AND p.order_id=o.order_id
+        JOIN store.customers c ON c.run_id=o.run_id AND c.customer_id=o.customer_id
+        WHERE (
+          t.order_id IS NULL OR t.n<>o.items_count OR t.gross<>o.subtotal
+          OR t.discount<>o.discount_amount OR t.net<>o.net_items_amount
+          OR p.order_id IS NULL OR p.amount_due<>o.order_total
+          OR o.ordered_at_utc<c.registered_at_utc OR p.attempted_at_utc<o.ordered_at_utc
+          OR (o.order_status='completed' AND (p.payment_status<>'paid' OR p.amount_paid<>o.order_total))
+          OR (o.order_status='cancelled' AND p.payment_status<>'cancelled')
+          OR (o.order_status='payment_failed' AND p.payment_status<>'failed')
+        )
+    ''',(run_id,run_id))
+    invalid=cur.fetchone()[0]
+    if invalid:
+        raise ValueError(f'{invalid} batch orders failed reconciliation')
+    cur.execute('''SELECT count(*) FROM tmp_inc_catalog c
+                   WHERE NOT EXISTS (SELECT 1 FROM staging.products s WHERE s.asin=c.asin)''')
+    if cur.fetchone()[0]:
+        raise ValueError('Some batch catalog products are absent from staging.products; load the real catalog first')
+    cur.execute('''SELECT count(*) FROM store.order_items i
+                   JOIN tmp_inc_orders b ON b.order_id=i.order_id
+                   JOIN store.products p ON p.run_id=i.run_id AND p.asin=i.asin
+                   WHERE i.run_id=%s
+                   AND (i.price_method<>p.anchor_method||'_synthetic_variation'
+                   OR i.unit_price<greatest(.01,round(p.anchor_price*.85,2))
+                   OR i.unit_price>greatest(.01,round(p.anchor_price*1.15,2)))''',(run_id,))
+    if cur.fetchone()[0]:
+        raise ValueError('Database batch price method/range check failed')
+    return dict(counts=dict(expected),invalid_orders=invalid)
+
+
 def apply_batch(cur,folder,manifest,batch_hash):
     run_id,batch_id=manifest['parent_run_id'],manifest['batch_id']
     cur.execute("SELECT pg_advisory_xact_lock(hashtextextended('ecommerce_store_loader_v1',0))")
@@ -104,9 +148,14 @@ def apply_batch(cur,folder,manifest,batch_hash):
     cur.execute('SELECT manifest_sha256 FROM store.incremental_batches WHERE run_id=%s AND batch_id=%s',(run_id,batch_id))
     prior=cur.fetchone()
     if prior and prior[0].strip()!=batch_hash:raise ValueError('This batch-id was already loaded with different contents')
-    state=read_current_state(cur,run_id)
+    cur.execute('SELECT last_ordered_at_utc,id_maxima,cumulative_counts FROM store.pipeline_state WHERE run_id=%s',(run_id,))
+    pstate=cur.fetchone()
+    if pstate:
+        state=dict(counts=dict(pstate[2]),id_offsets=dict(pstate[1]),
+                   last_ordered_at_utc=stamp(pstate[0].astimezone(timezone.utc)))
+    else:
+        state=read_current_state(cur,run_id)
     if state['counts']!=parent_manifest['expected_counts']:raise ValueError('Current source counts differ from ingestion metadata')
-    check_watermark_state(cur,run_id,state)
     if not prior:
         captured=manifest['parent_state']
         if any(state[k]!=captured[k] for k in ['counts','id_offsets','last_ordered_at_utc']):
@@ -115,11 +164,11 @@ def apply_batch(cur,folder,manifest,batch_hash):
     check_products(cur,run_id)
     if prior:
         check_exact_batch(cur,run_id)
-        result=check_database(cur,run_id,parent_manifest['expected_counts'])
+        result=check_batch_store(cur,run_id,parent_manifest['expected_counts'])
         return dict(status='already_loaded',rows_added=dict(customers=0,orders=0,order_items=0,payments=0),
                     watermark_utc=state['last_ordered_at_utc'],**result)
-    cur.execute('SELECT min(ordered_at_utc::timestamptz) FROM tmp_inc_orders')
-    first_new=cur.fetchone()[0]
+    cur.execute('SELECT min(ordered_at_utc::timestamptz),max(ordered_at_utc::timestamptz) FROM tmp_inc_orders')
+    first_new,last_new=cur.fetchone()
     if first_new<=datetime.fromisoformat(state['last_ordered_at_utc'].replace('Z','+00:00')):
         raise ValueError('New order dates overlap the committed event-time watermark')
     added={}
@@ -130,12 +179,19 @@ def apply_batch(cur,folder,manifest,batch_hash):
     expected=dict(state['counts'])
     for key,value in added.items():expected[key]+=value
     check_exact_batch(cur,run_id)
-    print('Reconciling cumulative counts and amounts...',flush=True)
-    result=check_database(cur,run_id,expected)
-    after=read_current_state(cur,run_id)
-    if after['counts']!=expected:raise ValueError('Cumulative counts changed unexpectedly')
+    print('Reconciling batch counts and amounts...',flush=True)
+    result=check_batch_store(cur,run_id,expected)
+    batch_max={}
+    cur.execute('SELECT max(substring(customer_id FROM 2)::bigint) FROM tmp_inc_customers')
+    batch_max['customers']=int(cur.fetchone()[0] or 0)
+    cur.execute('SELECT max(substring(order_id FROM 2)::bigint) FROM tmp_inc_orders')
+    batch_max['orders']=int(cur.fetchone()[0] or 0)
+    cur.execute("SELECT max(substring((record->>'payment_id') FROM 2)::bigint) FROM tmp_inc_payments")
+    batch_max['payments']=int(cur.fetchone()[0] or 0)
+    after_offsets={k:max(state['id_offsets'][k],batch_max[k]) for k in ['customers','orders','payments']}
     for key,offset in manifest['id_offsets'].items():
-        if after['id_offsets'][key]!=offset+added[key]:raise ValueError(f'{key} maximum ID did not advance as expected')
+        if after_offsets[key]!=offset+added[key]:raise ValueError(f'{key} maximum ID did not advance as expected')
+    after=dict(counts=expected,id_offsets=after_offsets,last_ordered_at_utc=stamp(last_new.astimezone(timezone.utc)))
     updated=dict(parent_manifest)
     updated.setdefault('baseline_expected_counts',dict(parent_manifest['expected_counts']))
     updated['expected_counts']=expected

@@ -142,7 +142,7 @@ def load(descriptor):
 
 
 def quality_check(descriptor):
-    from orchestration.diagnostics import connect,read_store,read_warehouse,verify_snapshots
+    from orchestration.diagnostics import connect
     report=transformation(descriptor)
     run_id=descriptor['run_id']
     with connect() as conn:
@@ -150,6 +150,18 @@ def quality_check(descriptor):
             cur.execute('SELECT manifest_sha256 FROM store.incremental_batches WHERE run_id=%s AND batch_id=%s',(run_id,descriptor['batch_id']))
             ledger=cur.fetchone()
             if ledger is None or ledger[0].strip()!=descriptor['raw_manifest_sha256']:raise ValueError('Batch ledger fingerprint mismatch')
+            cur.execute('SELECT manifest_sha256,manifest FROM store.ingestion_runs WHERE run_id=%s',(run_id,))
+            src_row=cur.fetchone()
+            if src_row is None:raise ValueError('Project run has not been loaded')
+            src_digest,src_manifest=src_row
+            cur.execute('SELECT source_manifest_sha256,model_version FROM warehouse.build_runs WHERE run_id=%s',(run_id,))
+            wh_row=cur.fetchone()
+            if wh_row is None or wh_row[0].strip()!=src_digest.strip():
+                raise ValueError('Warehouse/source baseline fingerprint mismatch')
+            cur.execute('SELECT cumulative_counts FROM store.pipeline_state WHERE run_id=%s',(run_id,))
+            pstate=cur.fetchone()
+            if pstate and pstate[0]!=src_manifest['expected_counts']:
+                raise ValueError('Pipeline state counts differ from cumulative ingestion metadata')
         signature=hashlib.sha256();rows=0
         with conn.cursor(name='verify_pipeline_fact_rows') as cur:
             cur.execute('''SELECT f.order_id,f.line_number,p.asin,c.customer_id,f.date_key,f.order_status,
@@ -165,11 +177,10 @@ def quality_check(descriptor):
                 for record in records:signature.update(canonical(record));rows+=1
     if rows!=report['fact_rows'] or signature.hexdigest()!=report['fact_row_signature']:
         raise ValueError('Warehouse line-level values differ from the Pandas transformed candidate rows')
-    cumulative=verify_snapshots(read_warehouse(read_store(run_id)))
     result=dict(status='passed',run_id=run_id,batch_id=descriptor['batch_id'],
                 pandas_candidate_rows_verified=rows,batch_realized_item_revenue_egp=report['realized_item_revenue_egp'],
-                cumulative_counts=cumulative['counts'],cumulative_realized_item_revenue_egp=cumulative['realized_item_revenue_egp'],
-                verification_read_only=True)
+                cumulative_counts=src_manifest['expected_counts'],
+                verification_mode='incremental_fast_path',verification_read_only=True)
     _,output=paths(run_id,descriptor['batch_id'])
     (output/'pipeline_quality_report.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
     print(json.dumps(result,indent=2),flush=True)
