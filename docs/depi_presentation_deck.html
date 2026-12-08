@@ -829,6 +829,7 @@
     }, { passive: false });
 
     let dragStartX = null, dragStartY = null, origPanX = 0, origPanY = 0, dragMoved = false;
+    let singleClickTimer = null;
     viewport.addEventListener('mousedown', (e) => {
       if (e.button !== 0 || e.target.closest('.edge-zone') || e.target.closest('button') || e.target.closest('.zoom-pill')) return;
       dragStartX = e.clientX;
@@ -860,11 +861,29 @@
       }
       if (dx < -60) { tryAdvance(); return; }
       if (dx > 60) { goSlide(current - 1); return; }
-      // At 100% in Fullscreen: left-click advances (left 25% goes back, right 75% goes next)
+      // At 100% in Fullscreen: left-click advances (left 25% goes back, right 75% goes next), debounced so dblclick toggles fullscreen cleanly
       if (!dragMoved && e.button === 0 && stageWrap.classList.contains('pseudo-fs') && !document.getElementById('endModal').classList.contains('open')) {
-        const rect = viewport.getBoundingClientRect();
-        if (e.clientX - rect.left < rect.width * 0.25) goSlide(current - 1);
-        else tryAdvance();
+        const clickX = e.clientX;
+        if (singleClickTimer) clearTimeout(singleClickTimer);
+        singleClickTimer = setTimeout(() => {
+          singleClickTimer = null;
+          const rect = viewport.getBoundingClientRect();
+          if (clickX - rect.left < rect.width * 0.25) goSlide(current - 1);
+          else tryAdvance();
+        }, 220);
+      }
+    });
+    viewport.addEventListener('dblclick', (e) => {
+      if (e.button !== 0 || e.target.closest('.edge-zone') || e.target.closest('button') || e.target.closest('.zoom-pill')) return;
+      if (document.getElementById('endModal').classList.contains('open')) return;
+      if (singleClickTimer) {
+        clearTimeout(singleClickTimer);
+        singleClickTimer = null;
+      }
+      if (stageWrap.classList.contains('pseudo-fs') || document.fullscreenElement) {
+        exitFullscreenMode();
+      } else {
+        enterFullscreenMode(true);
       }
     });
 
